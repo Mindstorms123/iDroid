@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="settings_performance_mode">Leistungsmodus</string>
+    <string name="settings_performance_mode_detail">Reduziert Bewegung und Transparenz, schaltet Hintergrundaktualisierung aus, begrenzt auf 60 Hz, nutzt 2×-Darstellung (ohne Statusleisten-Uhr) und drosselt Bewegungssensoren. Gilt beim nächsten Start von iOS.</string>
+    <string name="settings_performance_mode_override_quality">2× · %1$s · Vom Leistungsmodus überschrieben (gespeichert: %2$s)</string>
+    <string name="settings_performance_mode_override_refresh">60 Hz · Vom Leistungsmodus überschrieben (gespeichert: %1$s)</string>
+</resources>

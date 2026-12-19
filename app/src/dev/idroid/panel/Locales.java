@@ -79,6 +79,8 @@ final class Locales {
             default: cmd.add("auto"); break;  // MODE_NIGHT_AUTO, MODE_NIGHT_CUSTOM
         }
         accessibility(host, cmd);
+        PerformanceMode.appendLocaleArgs(cmd, Device.current(c).model,
+                c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(PerformanceMode.KEY, false));
         run(cmd, ProcessBuilder.Redirect.to(new File(root.getParentFile(), "fwprep-locale.log")));
     }
 

@@ -33,8 +33,24 @@ type localeSettings struct {
 	BoldText     string `json:"boldtext,omitempty"`     // "yes", "no", "": not said
 	// Not Android's: "yes" while the boot draws on the CPU (Locales.java), "no" on the GPU.
 	ReduceTransparency string `json:"reducetransparency,omitempty"` // "yes", "no", "": not said
+	// iPhone Performance mode: "yes", "no", "": not said. PerfSaved preserves pre-mode
+	// values in iOS (including "absent") across toggles and interrupted writes.
+	Performance string          `json:"performance,omitempty"`
+	PerfSaved   *perfSavedState `json:"perf_saved,omitempty"`
 	// Keyboards for Android's languages (input modes such as de_DE), added to iOS's.
 	Keyboards []string `json:"keyboards,omitempty"`
+}
+
+const (
+	prefSavedAbsent = "absent"
+	prefSavedTrue   = "true"
+	prefSavedFalse  = "false"
+)
+
+type perfSavedState struct {
+	ReduceMotion       string `json:"reducemotion,omitempty"`
+	ReduceTransparency string `json:"reducetransparency,omitempty"`
+	BackgroundRefresh  string `json:"backgroundrefresh,omitempty"`
 }
 
 var kbName = regexp.MustCompile(`^[a-z]{2,3}_[A-Z]{2}$`)
@@ -74,7 +90,7 @@ func (s localeSettings) valid() error {
 	if s.Dark == "auto" {
 		s.Dark = "" // checked with the rest without its third value
 	}
-	for _, v := range []string{s.Hour24, s.Dark, s.ReduceMotion, s.BoldText, s.ReduceTransparency} {
+	for _, v := range []string{s.Hour24, s.Dark, s.ReduceMotion, s.BoldText, s.ReduceTransparency, s.Performance} {
 		if v != "" && v != "yes" && v != "no" {
 			return fmt.Errorf("%q is not yes or no", v)
 		}
@@ -86,6 +102,9 @@ func (s localeSettings) valid() error {
 func applyLocale(root string, want localeSettings) error {
 	if err := want.valid(); err != nil {
 		return err
+	}
+	if !isPhone(root) {
+		want.Performance = ""
 	}
 	var last localeSettings
 	stamp := filepath.Join(root, localeStamp)
@@ -187,35 +206,212 @@ func applyLocale(root string, want localeSettings) error {
 			return err
 		}
 	}
-	ax := map[string]any{}
-	if want.ReduceMotion != "" && want.ReduceMotion != last.ReduceMotion {
-		ax["ReduceMotionEnabled"] = want.ReduceMotion == "yes"
-	}
-	if want.BoldText != "" && want.BoldText != last.BoldText {
-		ax["EnhancedTextLegibilityEnabled"] = want.BoldText == "yes"
-	}
-	// Reduce Transparency (Settings > Accessibility > Display & Text Size), the key beside
-	// ReduceMotionEnabled in libAccessibility's. "no" is written only to undo a "yes" of
-	// this: off is iOS's default, and a first "no" would turn off one chosen in iOS.
-	if want.ReduceTransparency != "" && want.ReduceTransparency != last.ReduceTransparency &&
-		(want.ReduceTransparency == "yes" || last.ReduceTransparency == "yes") {
-		ax["EnhancedBackgroundContrastEnabled"] = want.ReduceTransparency == "yes"
-	}
-	if len(ax) > 0 {
-		if err := mergePlist(filepath.Join(prefs, "com.apple.Accessibility.plist"), ax); err != nil {
+	axPath := filepath.Join(prefs, "com.apple.Accessibility.plist")
+	mtPath := filepath.Join(prefs, "com.apple.mt.plist")
+	enteringPerf := want.Performance == "yes" && last.Performance != "yes"
+	exitingPerf := want.Performance == "no" && (last.Performance == "yes" || last.PerfSaved != nil)
+	perfActive := want.Performance == "yes" || (want.Performance == "" && last.Performance == "yes")
+
+	saved := last.PerfSaved
+	if enteringPerf && saved == nil {
+		rm, err := readPlistBoolState(axPath, "ReduceMotionEnabled")
+		if err != nil {
+			return err
+		}
+		rt, err := readPlistBoolState(axPath, "EnhancedBackgroundContrastEnabled")
+		if err != nil {
+			return err
+		}
+		bg, err := readPlistBoolState(mtPath, "KeepAppsUpToDate")
+		if err != nil {
+			return err
+		}
+		saved = &perfSavedState{
+			ReduceMotion:       rm,
+			ReduceTransparency: rt,
+			BackgroundRefresh:  bg,
+		}
+		// Persist the pre-performance baseline before modifying any plist so an
+		// interrupted write cannot overwrite the user's prior iOS settings.
+		pending := last
+		pending.PerfSaved = saved
+		if err := writeStamp(stamp, pending); err != nil {
 			return err
 		}
 	}
+
+	effectiveMotion := last.ReduceMotion
+	if want.ReduceMotion != "" {
+		effectiveMotion = want.ReduceMotion
+	}
+	effectiveTransparency := last.ReduceTransparency
+	if want.ReduceTransparency != "" {
+		effectiveTransparency = want.ReduceTransparency
+	}
+	if saved != nil && !exitingPerf {
+		if want.ReduceMotion == "no" && last.ReduceMotion == "yes" {
+			saved.ReduceMotion = prefSavedFalse
+		} else if want.ReduceMotion == "yes" {
+			saved.ReduceMotion = prefSavedTrue
+		}
+		if want.ReduceTransparency == "no" && last.ReduceTransparency == "yes" {
+			saved.ReduceTransparency = prefSavedFalse
+		} else if want.ReduceTransparency == "yes" {
+			saved.ReduceTransparency = prefSavedTrue
+		}
+	}
+
+	ax := map[string]any{}
+	var axRemove []string
+	if want.BoldText != "" && want.BoldText != last.BoldText {
+		ax["EnhancedTextLegibilityEnabled"] = want.BoldText == "yes"
+	}
+	if perfActive {
+		if enteringPerf {
+			ax["ReduceMotionEnabled"] = true
+			ax["EnhancedBackgroundContrastEnabled"] = true
+		} else {
+			if want.ReduceMotion != "" && want.ReduceMotion != last.ReduceMotion {
+				ax["ReduceMotionEnabled"] = true
+			}
+			if want.ReduceTransparency != "" && want.ReduceTransparency != last.ReduceTransparency {
+				ax["EnhancedBackgroundContrastEnabled"] = true
+			}
+		}
+	} else if exitingPerf {
+		if effectiveMotion == "yes" {
+			ax["ReduceMotionEnabled"] = true
+		} else {
+			restorePlistBool(saved, func(s *perfSavedState) string { return s.ReduceMotion },
+				"ReduceMotionEnabled", saved != nil, ax, &axRemove)
+		}
+		if effectiveTransparency == "yes" {
+			ax["EnhancedBackgroundContrastEnabled"] = true
+		} else {
+			restorePlistBool(saved, func(s *perfSavedState) string { return s.ReduceTransparency },
+				"EnhancedBackgroundContrastEnabled", saved != nil, ax, &axRemove)
+		}
+	} else {
+		if want.ReduceMotion != "" && want.ReduceMotion != last.ReduceMotion {
+			ax["ReduceMotionEnabled"] = want.ReduceMotion == "yes"
+		}
+		// Reduce Transparency (Settings > Accessibility > Display & Text Size), the key beside
+		// ReduceMotionEnabled in libAccessibility's. "no" is written only to undo a "yes" of
+		// this: off is iOS's default, and a first "no" would turn off one chosen in iOS.
+		if want.ReduceTransparency != "" && want.ReduceTransparency != last.ReduceTransparency &&
+			(want.ReduceTransparency == "yes" || last.ReduceTransparency == "yes") {
+			ax["EnhancedBackgroundContrastEnabled"] = want.ReduceTransparency == "yes"
+		}
+	}
+	if len(ax) > 0 || len(axRemove) > 0 {
+		if err := applyPlistKeys(axPath, ax, axRemove); err != nil {
+			return err
+		}
+	}
+
+	mtSet := map[string]any{}
+	var mtRemove []string
+	if enteringPerf {
+		mtSet["KeepAppsUpToDate"] = false
+	} else if exitingPerf {
+		restorePlistBool(saved, func(s *perfSavedState) string { return s.BackgroundRefresh },
+			"KeepAppsUpToDate", true, mtSet, &mtRemove)
+	}
+	if len(mtSet) > 0 || len(mtRemove) > 0 {
+		if err := applyPlistKeys(mtPath, mtSet, mtRemove); err != nil {
+			return err
+		}
+	}
+
+	next := stampAfter(last, want)
+	if exitingPerf {
+		next.Performance = "no"
+		next.PerfSaved = nil
+	} else if perfActive {
+		next.Performance = "yes"
+		next.PerfSaved = saved
+	}
+	return writeStamp(stamp, next)
+}
+
+func readPlistBoolState(path, key string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return prefSavedAbsent, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	doc := map[string]any{}
+	if _, err := plist.Unmarshal(raw, &doc); err != nil {
+		return "", fmt.Errorf("%s: %v", path, err)
+	}
+	if doc == nil {
+		return "", fmt.Errorf("%s: not a dictionary", path)
+	}
+	val, ok := doc[key]
+	if !ok {
+		return prefSavedAbsent, nil
+	}
+	switch v := val.(type) {
+	case bool:
+		if v {
+			return prefSavedTrue, nil
+		}
+		return prefSavedFalse, nil
+	case uint64:
+		if v != 0 {
+			return prefSavedTrue, nil
+		}
+		return prefSavedFalse, nil
+	case int64:
+		if v != 0 {
+			return prefSavedTrue, nil
+		}
+		return prefSavedFalse, nil
+	default:
+		return prefSavedAbsent, nil
+	}
+}
+
+func restorePlistBool(saved *perfSavedState, pick func(*perfSavedState) string,
+	key string, removeIfAbsent bool, set map[string]any, remove *[]string) {
+	state := prefSavedAbsent
+	if saved != nil {
+		state = pick(saved)
+	}
+	switch state {
+	case prefSavedTrue:
+		set[key] = true
+	case prefSavedFalse:
+		set[key] = false
+	default:
+		if removeIfAbsent {
+			*remove = append(*remove, key)
+		} else {
+			set[key] = false
+		}
+	}
+}
+
+func writeStamp(stamp string, s localeSettings) error {
 	if err := os.MkdirAll(filepath.Dir(stamp), 0o755); err != nil {
 		return err
 	}
-	raw, _ := json.Marshal(stampAfter(last, want))
-	return os.WriteFile(stamp, raw, 0o644)
+	raw, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(stamp, raw)
 }
 
 // mergePlist sets keys in the dictionary plist at path (made where there is none; one that
 // cannot be read is made anew), keeping its other keys.
 func mergePlist(path string, keys map[string]any) error {
+	return applyPlistKeys(path, keys, nil)
+}
+
+func applyPlistKeys(path string, set map[string]any, remove []string) error {
 	doc := map[string]any{}
 	if raw, err := os.ReadFile(path); err == nil {
 		// A file this cannot read as a dictionary is left as it is: rewriting it with only
@@ -228,9 +424,14 @@ func mergePlist(path string, keys map[string]any) error {
 		}
 	} else if !os.IsNotExist(err) {
 		return err
+	} else if len(set) == 0 {
+		return nil
 	}
-	for k, val := range keys {
+	for k, val := range set {
 		doc[k] = val
+	}
+	for _, k := range remove {
+		delete(doc, k)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
@@ -254,6 +455,7 @@ func localeCmd(args []string) error {
 	fl.StringVar(&s.ReduceMotion, "reducemotion", "", "yes or no: Reduce Motion; empty: leave it")
 	fl.StringVar(&s.BoldText, "boldtext", "", "yes or no: Bold Text; empty: leave it")
 	fl.StringVar(&s.ReduceTransparency, "reducetransparency", "", "yes or no: Reduce Transparency; empty: leave it")
+	fl.StringVar(&s.Performance, "performance", "", "yes or no: iPhone performance mode; empty: leave it")
 	kbs := fl.String("keyboards", "", "input modes to add to iOS's keyboards, e.g. en_US,de_DE")
 	fl.Parse(args)
 	if *root == "" || fl.NArg() != 0 {

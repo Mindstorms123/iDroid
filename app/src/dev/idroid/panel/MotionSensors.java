@@ -85,28 +85,31 @@ final class MotionSensors implements SensorEventListener {
             light.rate(us);
             return;
         }
-        if (sensor < 1 || sensor > 5 || micros[sensor] == us) return;
-        if (us != 0) refreshDisplayRotation();
+        if (sensor < 1 || sensor > 5) return;
+        int effectiveUs = PerformanceMode.effectiveSensorIntervalUs(sensor, us, Device.current(context).model,
+                context.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(PerformanceMode.KEY, false));
+        if (micros[sensor] == effectiveUs) return;
+        if (effectiveUs != 0) refreshDisplayRotation();
         if (sensor == DEVICE_MOTION) {
             if (rotation == null) return;
             if (motion != null) {
                 manager.unregisterListener(motion);
                 motion.stop();
             }
-            micros[sensor] = us;
-            motion = us == 0 ? null : new DeviceMotion(Math.max(us, FASTEST_US));
+            micros[sensor] = effectiveUs;
+            motion = effectiveUs == 0 ? null : new DeviceMotion(Math.max(effectiveUs, FASTEST_US));
             if (motion != null) motion.start();
         } else if (sensor == ORIENTATION) {
             if (micros[sensor] != 0 && gravity != null) manager.unregisterListener(orientation, gravity);
-            micros[sensor] = us;
+            micros[sensor] = effectiveUs;
             held = 0;
             flatOrientation = 0;
             handler.removeCallbacks(pulseFollowup);
             reportOrientation = false;
-            if (us != 0) {
+            if (effectiveUs != 0) {
                 // Display turns arrive directly. Only face-up/down needs the accelerometer.
                 if (gravity != null)
-                    manager.registerListener(orientation, gravity, Math.max(us, MotionAxes.IDLE_US), handler);
+                    manager.registerListener(orientation, gravity, Math.max(effectiveUs, MotionAxes.IDLE_US), handler);
                 if (pendingResync && displayOrientation != 1) {
                     // A resync was requested while ORIENTATION was still off; complete it now
                     // so SpringBoard observes portrait -> displayOrientation.
@@ -123,9 +126,9 @@ final class MotionSensors implements SensorEventListener {
         } else {
             if (sensors[sensor] == null) return;
             if (micros[sensor] != 0) manager.unregisterListener(this, sensors[sensor]);
-            micros[sensor] = us;
-            gates[sensor] = us == 0 ? null : new MotionAxes.RateGate();
-            if (us != 0) manager.registerListener(this, sensors[sensor], Math.max(us, FASTEST_US), handler);
+            micros[sensor] = effectiveUs;
+            gates[sensor] = effectiveUs == 0 ? null : new MotionAxes.RateGate();
+            if (effectiveUs != 0) manager.registerListener(this, sensors[sensor], Math.max(effectiveUs, FASTEST_US), handler);
         }
     }
 

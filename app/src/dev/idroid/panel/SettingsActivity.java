@@ -725,6 +725,8 @@ public final class SettingsActivity extends Activity {
         if (titleRes == R.string.phone_pixel_perfect) summaryRes = R.string.phone_pixel_perfect_detail;
         else if (titleRes == R.string.settings_dynamic_island) summaryRes = R.string.settings_dynamic_island_detail;
         else if (titleRes == R.string.safe_start) summaryRes = R.string.safe_detail;
+        else if (titleRes == R.string.settings_performance_mode)
+            summaryRes = R.string.settings_performance_mode_detail;
         else if (titleRes == R.string.settings_delete_system) summaryRes = R.string.settings_delete_system_detail;
         else if (titleRes == R.string.settings_serial) summaryRes = R.string.settings_serial_detail;
         else if (titleRes == R.string.settings_sileo) summaryRes = R.string.settings_sileo_detail;
@@ -788,6 +790,11 @@ public final class SettingsActivity extends Activity {
             indexSetting(R.string.safe_start,
                     "safe boot launch crash 安全启动 启动失败 崩溃", Page.DEVICE,
                     R.drawable.ic_ui_home_device, grey);
+        }
+        if (PerformanceMode.shouldShowSetting(current.model)) {
+            indexSetting(R.string.settings_performance_mode,
+                    "performance mode battery power heat memory cpu gpu 60hz 2x sensors background refresh motion transparency",
+                    Page.DEVICE, R.drawable.ic_ui_home_device, grey);
         }
         indexSetting(R.string.settings_serial,
                 "serial number device id 序列号 设备标识", Page.DEVICE,
@@ -1266,6 +1273,14 @@ public final class SettingsActivity extends Activity {
                         button.post(this::render);
                     });
         }
+        if (PerformanceMode.shouldShowSetting(current.model)) {
+            android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
+            LinearLayout perfGroup = group(null);
+            ui.switchRow(perfGroup, getString(R.string.settings_performance_mode),
+                    getString(R.string.settings_performance_mode_detail),
+                    prefs.getBoolean(PerformanceMode.KEY, false),
+                    (button, checked) -> prefs.edit().putBoolean(PerformanceMode.KEY, checked).apply());
+        }
         g = group(getString(R.string.settings_advanced));
         String customSerial = Kernel.serial(this);
         String serialDetail = customSerial != null
@@ -1388,18 +1403,29 @@ public final class SettingsActivity extends Activity {
         LinearLayout appearance = group(getString(R.string.settings_appearance));
         themePicker(appearance);
         Device current = Device.current(this);
+        boolean perf = PerformanceMode.effective(current.model,
+                getSharedPreferences("panel", MODE_PRIVATE).getBoolean(PerformanceMode.KEY, false));
         TextView phoneZoomDetail = null;
         PhoneDisplay phoneDisplay = null;
         LinearLayout g;
         if (Device.current(this) == Device.PHONE) {
             android.content.SharedPreferences prefs = getSharedPreferences(PhoneDisplay.PREFS, MODE_PRIVATE);
-            PhoneDisplay display = Device.phoneDisplay(this, prefs.getInt(PhoneDisplay.WIDTH, 390),
-                    prefs.getInt(PhoneDisplay.SCALE, 3));
-            phoneDisplay = display;
+            int savedQuality = prefs.getInt(PhoneDisplay.SCALE, 3);
+            int effectiveQuality = PerformanceMode.effectiveQuality(savedQuality, current.model, perf);
+            PhoneDisplay display = Device.phoneDisplay(this, prefs.getInt(PhoneDisplay.WIDTH, 390), savedQuality);
+            PhoneDisplay activeDisplay = effectiveQuality == savedQuality ? display
+                    : Device.phoneDisplay(this, display.requestedWidth, effectiveQuality);
+            phoneDisplay = activeDisplay;
             LinearLayout screen = group(getString(R.string.phone_display));
-            phoneZoomDetail = row(screen, getString(R.string.phone_zoom), pointsLabel(display.requestedWidth, display),
+            phoneZoomDetail = row(screen, getString(R.string.phone_zoom), pointsLabel(activeDisplay.requestedWidth, activeDisplay),
                     v -> chooseDisplay(prefs, display, true));
-            row(screen, getString(R.string.phone_quality), qualityLabel(display),
+            String qualityDetail = PerformanceMode.overridesQuality(savedQuality, current.model, perf)
+                    ? getString(R.string.settings_performance_mode_override_quality, activeDisplay.mode(),
+                            savedQuality == PhoneDisplay.AUTO
+                                    ? getString(R.string.settings_refresh_auto)
+                                    : display.scale + "\u00d7")
+                    : qualityLabel(display);
+            row(screen, getString(R.string.phone_quality), qualityDetail,
                     v -> chooseDisplay(prefs, display, false));
             // The default is worth knowing only while these still are; a choice just made says what it takes.
             ui.footer(screen, hint != null ? hint : getString(R.string.display_next_boot));
@@ -1465,7 +1491,10 @@ public final class SettingsActivity extends Activity {
                 if (rowView.getChildCount() > 1) rowView.getChildAt(1).setVisibility(View.GONE);
             }
         }
-        ui.row(rate, getString(R.string.settings_refresh), getString(refresh.detail),
+        String refreshDetail = PerformanceMode.overridesRefresh(refresh.hz, current.model, perf)
+                ? getString(R.string.settings_performance_mode_override_refresh, getString(refresh.label))
+                : getString(refresh.detail);
+        ui.row(rate, getString(R.string.settings_refresh), refreshDetail,
                 R.string.settings_refresh_help, v -> chooseRefreshMode(refresh));
         ui.footer(rate, Device.current(this).words(getString(R.string.display_next_boot)));
         if (Gpu.cpuChosen(this)) {

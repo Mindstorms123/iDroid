@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="settings_performance_mode">Performance mode</string>
+    <string name="settings_performance_mode_detail">Reduces motion and transparency, turns off Background App Refresh, caps refresh rate at 60 Hz, uses 2× rendering (no status-bar clock), and slows motion sensors. Takes effect the next time iOS starts.</string>
+    <string name="settings_performance_mode_override_quality">2× · %1$s · Overridden by Performance mode (saved: %2$s)</string>
+    <string name="settings_performance_mode_override_refresh">60 Hz · Overridden by Performance mode (saved: %1$s)</string>
+</resources>

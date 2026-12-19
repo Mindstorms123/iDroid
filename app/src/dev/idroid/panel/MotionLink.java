@@ -27,6 +27,7 @@ final class MotionLink implements SensorEventListener {
             Sensor.TYPE_MAGNETIC_FIELD, Sensor.TYPE_GRAVITY, Sensor.TYPE_LINEAR_ACCELERATION,
             Sensor.TYPE_ROTATION_VECTOR};
     private Display display;
+    private final Context appContext;
     private final SensorManager manager;
     private final long[] times = new long[TYPES.length];
     private final float[] values = new float[15];
@@ -53,17 +54,19 @@ final class MotionLink implements SensorEventListener {
     // A blocked accept can outlive LocalServerSocket.close(). Rebinding the same
     // abstract name in onStart then leaves the new activity without a listener.
     // Keep the endpoint for the process lifetime, but sample only while visible.
-    private MotionLink(SensorManager manager, LocalServerSocket socket) {
+    private MotionLink(Context appContext, SensorManager manager, LocalServerSocket socket) {
+        this.appContext = appContext;
         this.manager = manager;
         new Thread(() -> serve(socket), "motion-link").start();
     }
 
     static synchronized MotionLink start(Context activity) {
         if (instance == null) {
-            SensorManager manager = activity.getApplicationContext().getSystemService(SensorManager.class);
+            Context app = activity.getApplicationContext();
+            SensorManager manager = app.getSystemService(SensorManager.class);
             if (manager == null) return null;
             try {
-                instance = new MotionLink(manager, new LocalServerSocket("idroid.motion." + Process.myUid()));
+                instance = new MotionLink(app, manager, new LocalServerSocket("idroid.motion." + Process.myUid()));
             } catch (IOException e) {
                 Log.w("iDroid", "Cannot open motion link", e);
                 return null;
@@ -114,14 +117,16 @@ final class MotionLink implements SensorEventListener {
                 worker = owner;
                 expire = () -> expire(owner);
             }
+            int periodUs = PerformanceMode.effectiveMotionLinkPeriodUs(Device.current(appContext).model,
+                    appContext.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(PerformanceMode.KEY, false));
             for (int type : TYPES) {
                 Sensor sensor = manager.getDefaultSensor(type);
-                boolean registered = sensor != null && manager.registerListener(this, sensor, 20000, worker);
+                boolean registered = sensor != null && manager.registerListener(this, sensor, periodUs, worker);
                 if (type == Sensor.TYPE_ROTATION_VECTOR) {
                     magnetic = registered;
                     if (!registered) {
                         Sensor game = manager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
-                        registered = game != null && manager.registerListener(this, game, 20000, worker);
+                        registered = game != null && manager.registerListener(this, game, periodUs, worker);
                     }
                 }
                 listening |= registered;

@@ -67,3 +67,20 @@ func writeIdentity(dir string, dt *dtNode) error {
 	}
 	return writeFileAtomic(path, []byte(strings.Join(lines, "\n")+"\n"))
 }
+
+// isPhone reports whether root is an iPhone installation (not Watch, Mac, or iPad).
+func isPhone(root string) bool {
+	if isWatch(root) || isMac(root) {
+		return false
+	}
+	b, err := os.ReadFile(filepath.Join(root, registryDir, identityFile))
+	if err == nil {
+		for _, line := range strings.Split(string(b), "\n") {
+			if strings.HasPrefix(line, "machine=") {
+				machine := strings.TrimSpace(strings.TrimPrefix(line, "machine="))
+				return machine == "" || strings.HasPrefix(machine, "iPhone")
+			}
+		}
+	}
+	return true
+}
