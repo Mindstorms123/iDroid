@@ -22,4 +22,13 @@
     <string name="nav_back">Zurück</string>
     <string name="nav_switcher">App-Umschalter</string>
     <string name="nav_output">Android-Medienausgabe</string>
+    <string name="nav_pin">Bildschirm fixieren (Android-Gesten sperren)</string>
+    <string name="nav_unpin">Fixierung aufheben</string>
+    <string name="nav_pin_unavailable">Aktiviere zuerst „App-Fixierung“ in den Android-Sicherheitseinstellungen</string>
+    <string name="nav_pin_hint_title">Bildschirm fixieren</string>
+    <string name="nav_pin_hint_confirm">Sperren</string>
+    <string name="nav_pin_hint_gesture">Um wieder zu Android zu kommen, wische vom unteren Bildschirmrand nach oben und halte den Finger gedrückt.</string>
+    <string name="nav_pin_hint_3button">Um wieder zu Android zu kommen, halte „Zurück“ und „Übersicht“ gleichzeitig gedrückt.</string>
+    <string name="nav_pin_hint_2button">Um wieder zu Android zu kommen, halte „Zurück“ und „Startbildschirm“ gleichzeitig gedrückt.</string>
+    <string name="nav_pin_hint_generic">Um wieder zu Android zu kommen, wische vom unteren Bildschirmrand nach oben und halte gedrückt oder halte „Zurück“ und „Übersicht“ gedrückt.</string>
 </resources>

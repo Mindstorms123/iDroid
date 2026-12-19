@@ -25,4 +25,10 @@
     <string name="nav_pin">Pin screen (block Android gestures)</string>
     <string name="nav_unpin">Unpin screen</string>
     <string name="nav_pin_unavailable">Enable App Pinning in Android Security settings first</string>
+    <string name="nav_pin_hint_title">Pin screen</string>
+    <string name="nav_pin_hint_confirm">Pin</string>
+    <string name="nav_pin_hint_gesture">To return to Android, swipe up from the bottom edge and hold.</string>
+    <string name="nav_pin_hint_3button">To return to Android, touch and hold Back and Overview together.</string>
+    <string name="nav_pin_hint_2button">To return to Android, touch and hold Back and Home together.</string>
+    <string name="nav_pin_hint_generic">To return to Android, swipe up from the bottom edge and hold, or touch and hold Back and Overview.</string>
 </resources>

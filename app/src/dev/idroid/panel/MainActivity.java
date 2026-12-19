@@ -456,16 +456,24 @@ public final class MainActivity extends Activity {
             backWithoutGesture();
             return;
         }
+        float y = panel.takenY();
         int edge = panel.takenEdge();
         if (edge == PanelView.EDGE_RIGHT) {
-            if (rightEdgeForwardsToIos(this)) {
-                if (panel.backStart(panel.getWidth(), panel.getHeight() / 2f, true)) panel.backEnd(true);
+            GesturePolicy.RightEdge action = rightEdgeAction(this);
+            if (GesturePolicy.rightEdgeForwardsToIos(action)) {
+                if (panel.backStart(panel.getWidth(), y, true, action)) panel.backEnd(true);
             } else {
                 backWithoutGesture();
             }
             return;
         }
         if (edge == PanelView.EDGE_NONE && hasBackButton()) backWithoutGesture();
+    }
+
+    private int navBarInteractionMode() {
+        if (Build.VERSION.SDK_INT < 29) return 0;
+        int id = getResources().getIdentifier("config_navBarInteractionMode", "integer", "android");
+        return id != 0 ? getResources().getInteger(id) : -1;
     }
 
     /**
@@ -476,9 +484,7 @@ public final class MainActivity extends Activity {
      * say is not known to have one.
      */
     private boolean hasBackButton() {
-        if (Build.VERSION.SDK_INT < 29) return true;
-        int id = getResources().getIdentifier("config_navBarInteractionMode", "integer", "android");
-        return id != 0 && getResources().getInteger(id) != 2;
+        return GesturePolicy.hasBackButton(Build.VERSION.SDK_INT, navBarInteractionMode());
     }
 
     /**
@@ -511,10 +517,12 @@ public final class MainActivity extends Activity {
                     public void onBackStarted(BackEvent e) {
                         int swipeEdge = e.getSwipeEdge();
                         boolean left = swipeEdge == BackEvent.EDGE_LEFT;
-                        boolean rightForIos = swipeEdge == BackEvent.EDGE_RIGHT && rightEdgeForwardsToIos(MainActivity.this);
+                        GesturePolicy.RightEdge action = rightEdgeAction(MainActivity.this);
+                        boolean rightForIos = swipeEdge == BackEvent.EDGE_RIGHT
+                                && GesturePolicy.rightEdgeForwardsToIos(action);
                         fromEdge = !mac && (left || rightForIos);
                         float[] at = inPanel(e);
-                        following = fromEdge && panel.backStart(at[0], at[1], rightForIos);
+                        following = fromEdge && panel.backStart(at[0], at[1], rightForIos, action);
                     }
 
                     @Override
@@ -684,22 +692,38 @@ public final class MainActivity extends Activity {
     static final String STATUS_ROOM = "status-bar-room";
     static final String BOTTOM_ROOM = "bottom-gesture-room";
     static final String RIGHT_EDGE_HOME = "right-edge-home";
+    static final String RIGHT_EDGE_ACTION = "right-edge-action";
+    /** Ask Android for the whole height of the edges; it grants its limit (200 dp unless raised with adb). */
+    static final String WHOLE_EDGE = "whole-edge-exclusion";
     static final String PIN_SCREEN = "pin-screen";
+    static final String PIN_HINT_SHOWN = "pin-screen-hint-shown";
     private boolean pinAttemptedThisResume;
+    private Dialogs.Modal pinHintDialog;
+
+    static GesturePolicy.RightEdge configuredRightEdge(android.content.Context c) {
+        android.content.SharedPreferences prefs = c.getSharedPreferences("panel", MODE_PRIVATE);
+        return GesturePolicy.resolveRightEdge(
+                prefs.getString(RIGHT_EDGE_ACTION, null),
+                prefs.getBoolean(RIGHT_EDGE_HOME, false));
+    }
 
     /**
      * Single shared policy for right-edge gesture handling and exclusion: only iPhone guests
-     * forward right-edge swipes to iOS (unless the user opted into RIGHT_EDGE_HOME). iPad, Watch,
-     * and Mac guests preserve their existing right-edge Back behavior.
+     * handle right-edge swipes in iOS (mirrored Back by default, or Forward; unless set to Home).
+     * iPad, Watch, and Mac guests preserve their existing right-edge Back behavior.
      */
+    static GesturePolicy.RightEdge rightEdgeAction(android.content.Context c) {
+        return GesturePolicy.rightEdgeAction(Device.current(c) == Device.PHONE, configuredRightEdge(c));
+    }
+
     static boolean rightEdgeForwardsToIos(android.content.Context c) {
-        return Device.current(c) == Device.PHONE
-                && !c.getSharedPreferences("panel", MODE_PRIVATE).getBoolean(RIGHT_EDGE_HOME, false);
+        return GesturePolicy.rightEdgeForwardsToIos(rightEdgeAction(c));
     }
 
     private boolean wantsScreenPin() {
-        return Device.current(this) == Device.PHONE
-                && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(PIN_SCREEN, false);
+        return GesturePolicy.wantsScreenPin(
+                Device.current(this) == Device.PHONE,
+                getSharedPreferences("panel", MODE_PRIVATE).getBoolean(PIN_SCREEN, false));
     }
 
     /** Whether Android Screen Pinning (Lock Task Mode) is currently active for this task. */
@@ -713,7 +737,7 @@ public final class MainActivity extends Activity {
         if (!isScreenPinned()) return;
         try {
             stopLockTask();
-        } catch (IllegalStateException | SecurityException e) {
+        } catch (IllegalArgumentException | IllegalStateException | SecurityException e) {
             android.util.Log.w("iDroid", "stopLockTask failed", e);
         }
     }
@@ -724,13 +748,53 @@ public final class MainActivity extends Activity {
             unpinIfPinned();
             return;
         }
+        requestScreenPin(true);
+    }
+
+    private int unpinHintRes() {
+        switch (GesturePolicy.unpinMethod(Build.VERSION.SDK_INT, navBarInteractionMode())) {
+            case GESTURE: return R.string.nav_pin_hint_gesture;
+            case THREE_BUTTON: return R.string.nav_pin_hint_3button;
+            case TWO_BUTTON: return R.string.nav_pin_hint_2button;
+            default: return R.string.nav_pin_hint_generic;
+        }
+    }
+
+    private void startScreenPinNow(boolean showUnavailableToast) {
+        if (isFinishing() || isDestroyed() || isScreenPinned() || isInPictureInPictureMode()) return;
         try {
             startLockTask();
-        } catch (IllegalStateException | SecurityException e) {
+        } catch (IllegalArgumentException | IllegalStateException | SecurityException e) {
             android.util.Log.w("iDroid", "startLockTask unavailable", e);
-            android.widget.Toast.makeText(this, R.string.nav_pin_unavailable,
-                    android.widget.Toast.LENGTH_LONG).show();
+            if (showUnavailableToast) {
+                android.widget.Toast.makeText(this, R.string.nav_pin_unavailable,
+                        android.widget.Toast.LENGTH_LONG).show();
+            }
         }
+    }
+
+    private void requestScreenPin(boolean showUnavailableToast) {
+        if (isFinishing() || isDestroyed() || isScreenPinned() || isInPictureInPictureMode()) return;
+        android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
+        if (prefs.getBoolean(PIN_HINT_SHOWN, false)) {
+            startScreenPinNow(showUnavailableToast);
+            return;
+        }
+        if (pinHintDialog != null && pinHintDialog.isShowing()) return;
+        Dialogs.Modal dialog = Dialogs.builder(this)
+                .setTitle(R.string.nav_pin_hint_title)
+                .setMessage(unpinHintRes())
+                .setPositiveButton(R.string.nav_pin_hint_confirm, (d, which) -> {
+                    prefs.edit().putBoolean(PIN_HINT_SHOWN, true).apply();
+                    startScreenPinNow(showUnavailableToast);
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .create();
+        dialog.setOnDismissListener(d -> {
+            if (pinHintDialog == d) pinHintDialog = null;
+        });
+        pinHintDialog = dialog;
+        dialog.show();
     }
 
     /**
@@ -750,9 +814,11 @@ public final class MainActivity extends Activity {
      * while keeping Android's navigation bar hidden (API 30+, phone, off by default).
      */
     private boolean leavesRoomAtBottom() {
-        return Build.VERSION.SDK_INT >= 30 && Device.current(this) == Device.PHONE
-                && !keepsNavigationBar()
-                && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(BOTTOM_ROOM, false);
+        return GesturePolicy.leavesRoomAtBottom(
+                Build.VERSION.SDK_INT,
+                Device.current(this) == Device.PHONE,
+                keepsNavigationBar(),
+                getSharedPreferences("panel", MODE_PRIVATE).getBoolean(BOTTOM_ROOM, false));
     }
 
     /**
@@ -784,8 +850,7 @@ public final class MainActivity extends Activity {
             int bottom = nav.bottom;
             if (bottom == 0 && leavesRoomAtBottom()) {
                 int mandatory = insets.getInsetsIgnoringVisibility(WindowInsets.Type.mandatorySystemGestures()).bottom;
-                int cap = Math.round(24 * density);
-                bottom = mandatory > 0 ? Math.min(mandatory, cap) : Math.round(16 * density);
+                bottom = GesturePolicy.bottomGestureRoomPx(mandatory, density);
             }
             v.setPadding(nav.left, top, nav.right, bottom);
             return insets;
@@ -1115,13 +1180,14 @@ public final class MainActivity extends Activity {
                 quickActions.show();
             }
             applyImmersiveMode();
-            if (wantsScreenPin() && !pinAttemptedThisResume && !isScreenPinned() && !isInPictureInPictureMode()) {
+            if (GesturePolicy.shouldAutoPinOnFocus(
+                    wantsScreenPin(),
+                    pinAttemptedThisResume,
+                    isScreenPinned(),
+                    isInPictureInPictureMode(),
+                    pinHintDialog != null && pinHintDialog.isShowing())) {
                 pinAttemptedThisResume = true;
-                try {
-                    startLockTask();
-                } catch (IllegalStateException | SecurityException e) {
-                    android.util.Log.w("iDroid", "auto startLockTask unavailable", e);
-                }
+                requestScreenPin(false);
             }
         } else {
             returnKey.cancel();
@@ -1248,6 +1314,7 @@ public final class MainActivity extends Activity {
             detail = getString(R.string.settings_title) + " → " + getString(R.string.settings_logs);
         panel.showFailure(device.words(getString(R.string.status_failed)).toString(), detail);
         if (gpu) {
+            unpinIfPinned();
             // The guide checks GPU support separately and offers a retry.
             startActivity(new android.content.Intent(this, SetupActivity.class).putExtra(SetupActivity.GPU_STEP, true)
                     .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
@@ -1501,6 +1568,10 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (pinHintDialog != null) {
+            pinHintDialog.dismiss();
+            pinHintDialog = null;
+        }
         if (visible == self) visible = null;
         self.clear();
         if (Kernel.onEnd == end) Kernel.onEnd = null;

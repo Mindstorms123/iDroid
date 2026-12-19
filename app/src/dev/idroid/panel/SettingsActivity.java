@@ -1040,8 +1040,11 @@ public final class SettingsActivity extends Activity {
                                 R.drawable.ic_ui_home_controls, purple);
                     }
                 }
-                indexSetting(R.string.settings_right_edge_home,
-                        "right edge back gesture home 右边缘 返回 手势 主屏幕", Page.CONTROLS,
+                indexSetting(R.string.settings_right_edge,
+                        "right edge back forward swipe gesture home 右边缘 返回 前进 手势 主屏幕", Page.CONTROLS,
+                        R.drawable.ic_ui_home_controls, purple);
+                indexSetting(R.string.settings_whole_edge,
+                        "edge back gesture arrow exclusion 边缘 返回 手势", Page.CONTROLS,
                         R.drawable.ic_ui_home_controls, purple);
                 indexSetting(R.string.settings_pin_screen,
                         "pin screen lock task block gestures 固定屏幕 屏蔽手势", Page.CONTROLS,
@@ -1582,13 +1585,14 @@ public final class SettingsActivity extends Activity {
         }
         if (current == Device.PHONE) {
             android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
-            boolean rightHome = prefs.getBoolean(MainActivity.RIGHT_EDGE_HOME, false);
-            ui.switchRow(g, getString(R.string.settings_right_edge_home),
-                    getString(rightHome ? R.string.settings_right_edge_home_on : R.string.settings_right_edge_home_off),
-                    rightHome, (button, checked) -> {
-                        prefs.edit().putBoolean(MainActivity.RIGHT_EDGE_HOME, checked).apply();
-                        button.post(this::render);
-                    });
+            GesturePolicy.RightEdge rightEdge = MainActivity.configuredRightEdge(this);
+            row(g, getString(R.string.settings_right_edge),
+                    getString(rightEdgeDetail(rightEdge)),
+                    v -> chooseRightEdge(rightEdge));
+            boolean wholeEdge = prefs.getBoolean(MainActivity.WHOLE_EDGE, false);
+            ui.switchRow(g, getString(R.string.settings_whole_edge), getString(R.string.settings_whole_edge_detail),
+                    wholeEdge, (button, checked) ->
+                            prefs.edit().putBoolean(MainActivity.WHOLE_EDGE, checked).apply());
             boolean pinScreen = prefs.getBoolean(MainActivity.PIN_SCREEN, false);
             ui.switchRow(g, getString(R.string.settings_pin_screen),
                     getString(pinScreen ? R.string.settings_pin_screen_on : R.string.settings_pin_screen_off),
@@ -1596,9 +1600,6 @@ public final class SettingsActivity extends Activity {
                         prefs.edit().putBoolean(MainActivity.PIN_SCREEN, checked).apply();
                         button.post(this::render);
                     });
-        }
-        if (current == Device.PHONE) {
-            android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
             ui.switchRow(g, getString(R.string.stop_on_remove), getString(R.string.stop_on_remove_detail),
                     prefs.getBoolean(BackgroundService.STOP_ON_REMOVE, false),
                     (button, checked) -> prefs.edit().putBoolean(BackgroundService.STOP_ON_REMOVE, checked).apply());
@@ -1928,6 +1929,34 @@ public final class SettingsActivity extends Activity {
         int checked = MacDesktop.selectedLocalResolutionIndex(choiceCaps, current.maxWidth, dm[0], dm[1], dm[2]);
         ui.choose(getString(R.string.settings_mac_resolution), labels, checked, which -> {
             Device.MacResolutionCap.fromMaxWidth(choiceCaps[which]).save(this);
+            render();
+        });
+    }
+
+    private static int rightEdgeLabel(GesturePolicy.RightEdge action) {
+        switch (action) {
+            case FORWARD: return R.string.settings_right_edge_forward;
+            case HOME: return R.string.settings_right_edge_home_choice;
+            default: return R.string.settings_right_edge_back;
+        }
+    }
+
+    private static int rightEdgeDetail(GesturePolicy.RightEdge action) {
+        switch (action) {
+            case FORWARD: return R.string.settings_right_edge_forward_detail;
+            case HOME: return R.string.settings_right_edge_home_detail;
+            default: return R.string.settings_right_edge_back_detail;
+        }
+    }
+
+    private void chooseRightEdge(GesturePolicy.RightEdge current) {
+        GesturePolicy.RightEdge[] actions = GesturePolicy.RightEdge.values();
+        String[] labels = new String[actions.length];
+        for (int i = 0; i < actions.length; i++) labels[i] = getString(rightEdgeLabel(actions[i]));
+        ui.choose(getString(R.string.settings_right_edge), labels, current.ordinal(), which -> {
+            getSharedPreferences("panel", MODE_PRIVATE).edit()
+                    .putString(MainActivity.RIGHT_EDGE_ACTION, actions[which].name())
+                    .apply();
             render();
         });
     }
