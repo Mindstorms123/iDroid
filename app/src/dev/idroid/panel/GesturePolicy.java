@@ -52,6 +52,11 @@ final class GesturePolicy {
         return action == RightEdge.BACK || action == RightEdge.FORWARD;
     }
 
+    /** Only iPhone guests show the whole-edge setting, so only they follow it. */
+    static boolean wantsWholeEdge(boolean isPhone, boolean wholeEdgePref) {
+        return isPhone && wholeEdgePref;
+    }
+
     static boolean wantsScreenPin(boolean isPhone, boolean pinScreenPref) {
         return isPhone && pinScreenPref;
     }
@@ -196,6 +201,79 @@ final class GesturePolicy {
         boolean shouldCommitOnUp(float backX) {
             return backX >= DIRECT_BACK_COMMIT_DEEP_X
                     || (backX >= DIRECT_BACK_COMMIT_MIN_X && lastMoveInward >= 0f);
+        }
+    }
+
+    /**
+     * Who tells of the synthetic back finger, and when it may be let go: the touch itself, then
+     * Android's callback, for which a cancelled touch waits a moment, then the way to its end.
+     */
+    static final class BackHandoff {
+        private boolean held, waiting, ending, gaveUp;
+        private boolean fromRight;
+        private RightEdge rightEdge = RightEdge.BACK;
+        private int run;
+
+        /** The finger went down. */
+        void start(boolean fromRight, RightEdge rightEdge) {
+            held = true;
+            waiting = ending = gaveUp = false;
+            this.fromRight = fromRight;
+            this.rightEdge = rightEdge;
+        }
+
+        /** The finger is up, or the link that held it is gone. */
+        void released() {
+            held = waiting = ending = gaveUp = false;
+            ++run;
+        }
+
+        /** Android cancelled the touch: its callback may come. */
+        void waitForCallback() {
+            waiting = held && !ending;
+        }
+
+        boolean isWaiting() {
+            return waiting;
+        }
+
+        boolean isEnding() {
+            return ending;
+        }
+
+        /**
+         * A callback comes for a swipe from this edge. True if it goes on with the finger that
+         * is down: one that waits, or one already on its way back because the callback was late.
+         */
+        boolean resume(boolean fromRight, RightEdge rightEdge) {
+            if (!held || this.fromRight != fromRight || this.rightEdge != rightEdge) return false;
+            if (!waiting && !(ending && gaveUp)) return false;
+            waiting = ending = gaveUp = false;
+            ++run;
+            return true;
+        }
+
+        /** No callback may go on with this swipe any more. True if its finger still has to be let go. */
+        boolean abandon() {
+            boolean pending = waiting;
+            waiting = gaveUp = false;
+            return pending;
+        }
+
+        /**
+         * The finger starts to move to its end; gaveUp: only because no callback came.
+         * The number its steps ask stepValid with, 0 if there is nothing to end.
+         */
+        int end(boolean gaveUp) {
+            waiting = false;
+            if (!held || ending) return 0;
+            ending = true;
+            this.gaveUp = gaveUp;
+            return ++run;
+        }
+
+        boolean stepValid(int run) {
+            return held && ending && run == this.run;
         }
     }
 

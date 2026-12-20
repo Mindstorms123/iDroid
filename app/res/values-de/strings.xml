@@ -248,7 +248,7 @@
     <string name="settings_right_edge_home_choice">Home-Bildschirm</string>
     <string name="settings_right_edge_home_detail">Home-Bildschirm: bringt dich zum iOS-Home-Bildschirm</string>
     <string name="settings_whole_edge">Seitenränder ganz für iOS freihalten</string>
-    <string name="settings_whole_edge_detail">Hält Androids Zurück-Pfeil fern. Android erlaubt nur einen kurzen Streifen an jedem Rand, bis die Grenze einmal am Computer angehoben wird: adb shell device_config put android system_gesture_exclusion_limit_dp 2000</string>
+    <string name="settings_whole_edge_detail">Hält Androids Zurück-Pfeil fern. Android erlaubt nur einen kurzen Streifen an jedem Rand, bis die Grenze einmal am Computer angehoben wird: adb shell device_config put android system_gesture_exclusion_limit_dp 2000. Diese Grenze gilt für alle Apps auf dem Handy. Rückgängig: adb shell device_config delete android system_gesture_exclusion_limit_dp</string>
     <string name="settings_pin_screen">Bildschirm fixieren, um Android-Gesten zu sperren</string>
     <string name="settings_pin_screen_on">Fordert beim Öffnen Androids Bildschirmfixierung an und blockiert Wischgesten für Home, Übersicht und Benachrichtigungsleiste</string>
     <string name="settings_pin_screen_off">Android-Systemgesten bleiben am oberen und unteren Rand aktiv</string>

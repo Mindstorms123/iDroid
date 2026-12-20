@@ -32,6 +32,11 @@ public final class GesturePolicyTest {
         check(GesturePolicy.rightEdgeForwardsToIos(GesturePolicy.RightEdge.FORWARD), "Forward uses iOS edge");
         check(!GesturePolicy.rightEdgeForwardsToIos(GesturePolicy.RightEdge.HOME), "Home stays Android Back");
 
+        check(GesturePolicy.wantsWholeEdge(true, true), "phone with whole-edge pref");
+        check(!GesturePolicy.wantsWholeEdge(true, false), "phone without whole-edge pref");
+        check(!GesturePolicy.wantsWholeEdge(false, true), "non-phone never follows whole-edge pref");
+        check(!GesturePolicy.wantsWholeEdge(false, false), "non-phone without whole-edge pref");
+
         check(GesturePolicy.wantsScreenPin(true, true), "phone with pin pref");
         check(!GesturePolicy.wantsScreenPin(true, false), "phone without pin pref");
         check(!GesturePolicy.wantsScreenPin(false, true), "non-phone never auto-pins");
@@ -138,6 +143,65 @@ public final class GesturePolicyTest {
         check(!swipe.shouldCommitOnUp(0.03f), "pulling back to edge cancels");
         check(swipe.shouldCommitOnUp(0.55f), "deep drag >50% commits");
 
+        // ACTION_UP passes (density=0, slop=0) into move() before checking shouldCommitOnUp(backX).
+        // 1) Move inward, then lift further outward while still >= 0.04 -> must not commit.
+        check(swipe.start(GesturePolicy.RightEdge.BACK, 0, 1055f, 1850f, 0f, width, width, density), "arm up outward");
+        check(swipe.move(0, 1000f, 1850f, density, slop) == GesturePolicy.RightEdgeSwipe.MoveOutcome.TRIGGER, "trigger up outward");
+        check(swipe.move(0, 1020f, 1850f, 0f, 0f) == GesturePolicy.RightEdgeSwipe.MoveOutcome.MOVE, "up moves outward");
+        float upOutwardX = GesturePolicy.backMoveX(1020f / width, true, GesturePolicy.RightEdge.BACK);
+        check(upOutwardX >= GesturePolicy.DIRECT_BACK_COMMIT_MIN_X && upOutwardX < GesturePolicy.DIRECT_BACK_COMMIT_DEEP_X,
+                "outward up remains in shallow commit band");
+        check(!swipe.shouldCommitOnUp(upOutwardX), "inward move followed by outward up cancels");
+
+        // Even a 1px outward reversal on UP cancels when shallow.
+        check(swipe.start(GesturePolicy.RightEdge.BACK, 0, 1055f, 1850f, 0f, width, width, density), "arm up 1px outward");
+        check(swipe.move(0, 1000f, 1850f, density, slop) == GesturePolicy.RightEdgeSwipe.MoveOutcome.TRIGGER, "trigger up 1px outward");
+        check(swipe.move(0, 1001f, 1850f, 0f, 0f) == GesturePolicy.RightEdgeSwipe.MoveOutcome.MOVE, "up reverses 1px");
+        check(!swipe.shouldCommitOnUp(GesturePolicy.backMoveX(1001f / width, true, GesturePolicy.RightEdge.BACK)),
+                "1px outward up cancels when shallow");
+
+        // 2) UP at the exact same X as last MOVE preserves inward direction and commits as before.
+        check(swipe.start(GesturePolicy.RightEdge.BACK, 0, 1055f, 1850f, 0f, width, width, density), "arm up same x");
+        check(swipe.move(0, 1000f, 1850f, density, slop) == GesturePolicy.RightEdgeSwipe.MoveOutcome.TRIGGER, "trigger up same x");
+        check(swipe.move(0, 1000f, 1850f, 0f, 0f) == GesturePolicy.RightEdgeSwipe.MoveOutcome.MOVE, "up at same x");
+        check(swipe.shouldCommitOnUp(GesturePolicy.backMoveX(1000f / width, true, GesturePolicy.RightEdge.BACK)),
+                "up at same x commits");
+
+        // 3) Reversing outward on MOVE then nudging inward again on UP commits.
+        check(swipe.start(GesturePolicy.RightEdge.BACK, 0, 1055f, 1850f, 0f, width, width, density), "arm up inward again");
+        check(swipe.move(0, 980f, 1850f, density, slop) == GesturePolicy.RightEdgeSwipe.MoveOutcome.TRIGGER, "trigger inward again");
+        check(swipe.move(0, 1010f, 1850f, density, slop) == GesturePolicy.RightEdgeSwipe.MoveOutcome.MOVE, "pull back");
+        check(swipe.move(0, 1005f, 1850f, 0f, 0f) == GesturePolicy.RightEdgeSwipe.MoveOutcome.MOVE, "nudge inward on up");
+        check(swipe.shouldCommitOnUp(GesturePolicy.backMoveX(1005f / width, true, GesturePolicy.RightEdge.BACK)),
+                "inward nudge on up commits");
+
+        // 4) Deep drag (>= 0.5) commits even with slight outward lift; crossing below 0.5 outward cancels.
+        check(swipe.start(GesturePolicy.RightEdge.BACK, 0, 1055f, 1850f, 0f, width, width, density), "arm deep up outward");
+        check(swipe.move(0, 400f, 1850f, density, slop) == GesturePolicy.RightEdgeSwipe.MoveOutcome.TRIGGER, "trigger deep");
+        check(swipe.move(0, 420f, 1850f, 0f, 0f) == GesturePolicy.RightEdgeSwipe.MoveOutcome.MOVE, "deep outward up");
+        check(swipe.shouldCommitOnUp(GesturePolicy.backMoveX(420f / width, true, GesturePolicy.RightEdge.BACK)),
+                "deep drag commits despite outward up");
+        check(swipe.move(0, 560f, 1850f, 0f, 0f) == GesturePolicy.RightEdgeSwipe.MoveOutcome.MOVE, "outward past halfway");
+        check(!swipe.shouldCommitOnUp(GesturePolicy.backMoveX(560f / width, true, GesturePolicy.RightEdge.BACK)),
+                "outward up below 0.5 cancels");
+
+        // 5) Commit thresholds and UP beyond panel edge.
+        check(swipe.start(GesturePolicy.RightEdge.BACK, 0, 1055f, 1850f, 0f, width, width, density), "arm thresholds");
+        check(swipe.move(0, 1000f, 1850f, density, slop) == GesturePolicy.RightEdgeSwipe.MoveOutcome.TRIGGER, "trigger thresholds");
+        check(swipe.shouldCommitOnUp(GesturePolicy.DIRECT_BACK_COMMIT_MIN_X), "exact 0.04 inward commits");
+        check(!swipe.shouldCommitOnUp(GesturePolicy.DIRECT_BACK_COMMIT_MIN_X - 0.0001f), "below 0.04 inward cancels");
+        check(swipe.move(0, 1020f, 1850f, 0f, 0f) == GesturePolicy.RightEdgeSwipe.MoveOutcome.MOVE, "reverse for deep check");
+        check(swipe.shouldCommitOnUp(GesturePolicy.DIRECT_BACK_COMMIT_DEEP_X), "exact 0.5 outward commits");
+        check(!swipe.shouldCommitOnUp(GesturePolicy.DIRECT_BACK_COMMIT_DEEP_X - 0.0001f), "below 0.5 outward cancels");
+        check(swipe.move(0, 1120f, 1850f, 0f, 0f) == GesturePolicy.RightEdgeSwipe.MoveOutcome.MOVE, "up beyond right edge");
+        check(!swipe.shouldCommitOnUp(GesturePolicy.backMoveX(1120f / width, true, GesturePolicy.RightEdge.BACK)),
+                "up beyond right edge clamps to 0 and cancels");
+
+        // 6) UP-style move(0, 0) on inactive/wrong pointer stays NONE.
+        check(swipe.move(1, 1000f, 1850f, 0f, 0f) == GesturePolicy.RightEdgeSwipe.MoveOutcome.NONE, "up move ignores wrong pointer");
+        swipe.reset();
+        check(swipe.move(0, 1000f, 1850f, 0f, 0f) == GesturePolicy.RightEdgeSwipe.MoveOutcome.NONE, "up move when idle");
+
         // Narrow edge-zone boundaries (24dp * 2.625 = 63px -> x >= 1017)
         check(swipe.start(GesturePolicy.RightEdge.BACK, 0, 1017f, 1850f, 0f, width, width, density), "exact zone inner edge arms");
         check(!swipe.start(GesturePolicy.RightEdge.BACK, 0, 1016.9f, 1850f, 0f, width, width, density), "outside narrow zone does not arm");
@@ -182,6 +246,123 @@ public final class GesturePolicyTest {
         check(!GesturePolicy.shouldAutoPinOnFocus(true, false, false, false, true), "skip while hint dialog shown");
     }
 
+    private static void testBackHandoff() {
+        GesturePolicy.BackHandoff h = new GesturePolicy.BackHandoff();
+
+        // Idle state: nothing to resume, abandon, end, or wait for.
+        check(!h.isWaiting() && !h.isEnding(), "idle initial state");
+        check(!h.resume(true, GesturePolicy.RightEdge.BACK), "idle resume false");
+        check(!h.abandon(), "idle abandon false");
+        check(h.end(false) == 0, "idle end returns 0");
+        h.waitForCallback();
+        check(!h.isWaiting(), "waitForCallback when not held stays false");
+
+        // 1) Waiting -> abandon() returns true once, followed by exactly one end.
+        h.start(true, GesturePolicy.RightEdge.BACK);
+        check(!h.resume(true, GesturePolicy.RightEdge.BACK), "active non-waiting resume false");
+        h.waitForCallback();
+        check(h.isWaiting(), "waiting after cancel");
+        check(h.abandon(), "abandon while waiting returns true");
+        check(!h.isWaiting(), "not waiting after abandon");
+        check(!h.abandon(), "second abandon returns false");
+        check(!h.resume(true, GesturePolicy.RightEdge.BACK), "abandoned swipe does not resume");
+        int abandonRun = h.end(false);
+        check(abandonRun != 0, "first end after abandon returns run");
+        check(h.isEnding() && h.stepValid(abandonRun), "abandon end step is valid");
+        check(h.end(false) == 0, "second end returns 0");
+        h.released();
+        check(!h.stepValid(abandonRun), "released invalidates abandon end step");
+
+        // 2) Waiting -> matching callback resumes the held finger.
+        h.start(true, GesturePolicy.RightEdge.BACK);
+        h.waitForCallback();
+        check(h.resume(true, GesturePolicy.RightEdge.BACK), "waiting swipe resumes on matching edge");
+        check(!h.isWaiting() && !h.isEnding(), "resumed swipe is active again");
+        check(!h.resume(true, GesturePolicy.RightEdge.BACK), "already resumed swipe does not resume again");
+        int resumedRun = h.end(false);
+        check(resumedRun != 0 && h.stepValid(resumedRun), "resumed swipe ends cleanly");
+        h.released();
+
+        // 3) gaveUp end -> late callback revives, old steps become invalid, new end is valid.
+        h.start(true, GesturePolicy.RightEdge.BACK);
+        h.waitForCallback();
+        int gaveUpRun = h.end(true);
+        check(gaveUpRun != 0, "gaveUp end returns run");
+        check(!h.isWaiting() && h.isEnding(), "gaveUp end clears waiting and marks ending");
+        check(h.stepValid(gaveUpRun), "gaveUp step valid before revive");
+        check(h.resume(true, GesturePolicy.RightEdge.BACK), "late callback revives gaveUp swipe");
+        check(!h.isEnding(), "revived swipe is no longer ending");
+        check(!h.stepValid(gaveUpRun), "revive invalidates old gaveUp steps");
+        int afterReviveRun = h.end(false);
+        check(afterReviveRun != 0 && afterReviveRun != gaveUpRun, "new end after revive gets fresh run");
+        check(!h.stepValid(gaveUpRun), "old gaveUp run stays invalid after new end");
+        check(h.stepValid(afterReviveRun), "new run after revive is valid");
+        h.released();
+
+        // 4) gaveUp end -> abandon() (new finger / cancelContacts) -> late callback must NOT revive, old end continues.
+        h.start(true, GesturePolicy.RightEdge.BACK);
+        h.waitForCallback();
+        int abandonedGaveUpRun = h.end(true);
+        check(abandonedGaveUpRun != 0, "gaveUp end before abandon");
+        check(!h.abandon(), "abandon on gaveUp end returns false (already ending)");
+        check(h.isEnding() && h.stepValid(abandonedGaveUpRun), "abandoned gaveUp end keeps running");
+        check(!h.resume(true, GesturePolicy.RightEdge.BACK), "late callback after abandon must not revive");
+        check(h.isEnding() && h.stepValid(abandonedGaveUpRun), "end continues after rejected revive");
+        h.released();
+
+        // 5) Wrong direction / wrong mode never resumes (while waiting or while gaveUp-ending).
+        h.start(true, GesturePolicy.RightEdge.BACK);
+        h.waitForCallback();
+        check(!h.resume(false, GesturePolicy.RightEdge.BACK), "waiting rejects wrong direction");
+        check(!h.resume(true, GesturePolicy.RightEdge.FORWARD), "waiting rejects wrong mode");
+        check(h.isWaiting(), "rejected resume leaves waiting intact");
+        int wrongEdgeRun = h.end(true);
+        check(!h.resume(false, GesturePolicy.RightEdge.BACK), "gaveUp rejects wrong direction");
+        check(!h.resume(true, GesturePolicy.RightEdge.FORWARD), "gaveUp rejects wrong mode");
+        check(h.isEnding() && h.stepValid(wrongEdgeRun), "rejected gaveUp resume leaves end running");
+        h.released();
+
+        // 6) Normal (non-gaveUp) end is never revived.
+        h.start(true, GesturePolicy.RightEdge.BACK);
+        int normalRun = h.end(false);
+        check(normalRun != 0, "normal end returns run");
+        check(!h.resume(true, GesturePolicy.RightEdge.BACK), "normal end never revives");
+        check(h.isEnding() && h.stepValid(normalRun), "normal end continues");
+        h.waitForCallback();
+        check(!h.isWaiting(), "waitForCallback during ending stays false");
+        h.released();
+
+        // 7) released() invalidates steps and clears all state.
+        h.start(false, GesturePolicy.RightEdge.BACK);
+        int relRun = h.end(false);
+        check(h.stepValid(relRun), "step valid before release");
+        h.released();
+        check(!h.stepValid(relRun), "released invalidates step");
+        check(!h.isWaiting() && !h.isEnding(), "released clears flags");
+        check(!h.resume(false, GesturePolicy.RightEdge.BACK), "released cannot resume");
+        check(h.end(false) == 0, "released cannot end");
+        check(!h.abandon(), "released cannot abandon");
+
+        // 8) Double end() returns 0 and preserves gaveUp from the first end.
+        h.start(true, GesturePolicy.RightEdge.BACK);
+        int firstGaveUp = h.end(true);
+        check(firstGaveUp != 0, "first gaveUp end");
+        check(h.end(false) == 0, "second end(false) returns 0");
+        check(h.end(true) == 0, "second end(true) returns 0");
+        check(h.resume(true, GesturePolicy.RightEdge.BACK), "second end(false) did not clear gaveUp");
+        h.released();
+
+        // 9) After released(), a new start() works cleanly and previous runs stay invalid.
+        h.start(true, GesturePolicy.RightEdge.FORWARD);
+        check(!h.stepValid(firstGaveUp), "old run invalid after new start");
+        int freshRun = h.end(false);
+        check(freshRun != 0 && freshRun != firstGaveUp, "new start gets distinct run");
+        check(h.stepValid(freshRun) && !h.stepValid(firstGaveUp), "only new run valid");
+        check(!h.resume(true, GesturePolicy.RightEdge.FORWARD), "fresh normal end does not revive");
+        h.released();
+        check(!h.stepValid(freshRun), "final release invalidates fresh run");
+    }
+
     public static void main(String[] args) {
         testRightEdgeAndPinScope();
         testBottomRoom();
@@ -189,5 +370,6 @@ public final class GesturePolicyTest {
         testBackTargets();
         testDirectRightEdgeSwipe();
         testNavigationModesAndAutoPin();
+        testBackHandoff();
     }
 }

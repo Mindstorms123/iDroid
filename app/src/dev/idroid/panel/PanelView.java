@@ -598,6 +598,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         int rightW = GesturePolicy.edgeExclusionWidthPx(width, sysRight, density);
         boolean whole = getContext().getSharedPreferences("panel", Context.MODE_PRIVATE)
                 .getBoolean(MainActivity.WHOLE_EDGE, false);
+        whole = GesturePolicy.wantsWholeEdge(Device.current(getContext()) == Device.PHONE, whole);
         int exclH = whole ? height : Math.min(height, (int) (GESTURE_EXCLUSION_HEIGHT_DP * density));
         if (leftW <= 0 || exclH <= 0) return;
         boolean excludeRight = MainActivity.rightEdgeForwardsToIos(getContext());
@@ -886,9 +887,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         endFling();
         if (menuBar != null) menuBar.cancel();
         if (touchMouse != null) touchMouse.cancel(now);
-        boolean cancelDirectBack = rightSwipe.isActive();
+        // A swipe that waits for Android's callback still has its finger down in iOS.
+        boolean cancelDirectBack = back.abandon() || rightSwipe.isActive();
         rightSwipe.reset();
-        clearBackHandoff();
+        removeCallbacks(backCancelFallback);
         if (link == null) return;
         if (cancelDirectBack) backEnd(false);
         for (int f = 0; f < MAX_FINGERS; f++) {
@@ -1773,8 +1775,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         java.util.Arrays.fill(pointerOfFinger, -1);
         backFinger = -1;
         rightSwipe.reset();
-        clearBackHandoff();
-        waking = backEnding = false;
+        back.released();
+        removeCallbacks(backCancelFallback);
+        waking = false;
         if (!watch && !mac) {
             mice.connect(connection != 0);
             updateMouseCapture();
@@ -1916,23 +1919,14 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     /** How long a swipe Android cancelled waits for Android's back callback, which a busy phone delays. */
     private static final long BACK_HANDOFF_MS = 250;
     private int backFinger = -1;       // main thread: the slot of the swipe under way
-    private boolean backEnding;        // main thread: it is moving to its end
+    private final GesturePolicy.BackHandoff back = new GesturePolicy.BackHandoff();  // main thread
     private boolean backFromRight;     // main thread: true when handling a right-edge swipe
     private GesturePolicy.RightEdge backRightEdge = GesturePolicy.RightEdge.BACK;
     private float backX, backY;        // where it is on the panel, 0..1
     private final GesturePolicy.RightEdgeSwipe rightSwipe = new GesturePolicy.RightEdgeSwipe();
-    private boolean backHandoffPending;
     private final Runnable backCancelFallback = () -> {
-        if (!backHandoffPending) return;
-        backHandoffPending = false;
-        backEnd(false);
+        if (back.isWaiting()) backEnd(false, true);
     };
-
-    private void clearBackHandoff() {
-        if (!backHandoffPending) return;
-        backHandoffPending = false;
-        removeCallbacks(backCancelFallback);
-    }
 
     /**
      * A back gesture begins from the left edge, the finger at (touchX, touchY) on this view.
@@ -1948,19 +1942,16 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
      */
     boolean backStart(float touchX, float touchY, boolean fromRight, GesturePolicy.RightEdge rightEdge) {
         if (!showsIos()) return false;
-        if (backHandoffPending) {
-            clearBackHandoff();
-            if (backFinger >= 0 && !backEnding
-                    && backFromRight == fromRight && backRightEdge == rightEdge) {
-                backMove(touchX, touchY);
-                return true;
-            }
-            if (backFinger >= 0 && !backEnding) backEnd(false);
+        removeCallbacks(backCancelFallback);
+        if (backHeld() && back.resume(fromRight, rightEdge)) {
+            backMove(touchX, touchY);
+            return true;
         }
-        if (backFinger >= 0) {
+        if (back.abandon()) backEnd(false);  // it waited for another swipe's callback
+        if (backHeld()) {
             // Android took a swipe this view was following, and says so before it cancels the
             // touch: from here on the swipe is Android's to tell, and the cancel ends nothing.
-            if (!backEnding && rightSwipe.isActive()) {
+            if (!back.isEnding() && rightSwipe.isActive()) {
                 rightSwipe.reset();
                 backMove(touchX, touchY);
             }
@@ -1970,7 +1961,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         int f = fingerOf(SYNTHETIC, true);
         if (f < 0) return true;  // every finger down
         backFinger = f;
-        backEnding = false;
+        back.start(fromRight, rightEdge);
         backFromRight = fromRight;
         backRightEdge = rightEdge;
         backX = GesturePolicy.backStartX(fromRight, rightEdge);
@@ -1995,7 +1986,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     /** The finger moved: as far from the panel's left edge as it is from the edge it came in at. */
     void backMove(float touchX, float touchY) {
-        if (!backHeld() || backEnding) return;
+        if (!backHeld() || back.isEnding()) return;
         float x;
         synchronized (lock) {
             x = screen.width() > 0f ? (touchX - screen.left) / screen.width() : 0f;
@@ -2011,22 +2002,28 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
      * goes back to the edge, and the page with it.
      */
     void backEnd(boolean commit) {
-        clearBackHandoff();
-        if (!backHeld() || backEnding) return;
-        backEnding = true;
+        backEnd(commit, false);
+    }
+
+    private void backEnd(boolean commit, boolean gaveUp) {
+        removeCallbacks(backCancelFallback);
+        if (!backHeld()) return;
+        final int run = back.end(gaveUp);
+        if (run == 0) return;
         final int f = backFinger;
         final float from = backX;
         final float to = GesturePolicy.backEndTargetX(backFromRight, backRightEdge, backX, commit);
         for (int s = 1; s <= BACK_END_STEPS; ++s) {
             final int step = s;
             postDelayed(() -> {
-                if (backFinger != f || !backHeld()) return;
+                if (!backHeld() || backFinger != f || !back.stepValid(run)) return;
                 backX = from + (to - from) * step / BACK_END_STEPS;
                 sendBackTouch(f, PanelLink.MOVE, backX, backY);
                 if (step == BACK_END_STEPS) {
                     sendBackTouch(f, PanelLink.UP, backX, backY);
                     pointerOfFinger[f] = -1;
                     backFinger = -1;
+                    back.released();
                 }
             }, s * BACK_END_STEP_MS);
         }
@@ -2077,7 +2074,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     /** The back swipe holds its slot still (a lost link frees every slot). */
     private boolean backHeld() {
-        if (backFinger >= 0 && pointerOfFinger[backFinger] != SYNTHETIC) backFinger = -1;
+        if (backFinger >= 0 && pointerOfFinger[backFinger] != SYNTHETIC) {
+            backFinger = -1;
+            back.released();
+        }
         return backFinger >= 0;
     }
 
@@ -2513,10 +2513,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN: {
                 int i = e.getActionIndex();
-                if (action == MotionEvent.ACTION_DOWN && backHandoffPending) {
-                    clearBackHandoff();
-                    backEnd(false);
-                }
+                if (action == MotionEvent.ACTION_DOWN && back.abandon()) backEnd(false);
                 if (action == MotionEvent.ACTION_POINTER_DOWN) {
                     rightSwipe.onSecondaryPointerDown();
                     if (rightSwipe.isActive()) break;
@@ -2606,6 +2603,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 boolean canceled = (e.getFlags() & MotionEvent.FLAG_CANCELED) != 0;
                 if (rightSwipe.isActive()) {
                     if (pid == rightSwipe.pointerId()) {
+                        if (!canceled) {
+                            // The finger can have turned back since the last move.
+                            rightSwipe.move(pid, e.getX(i), e.getY(i), 0f, 0f);
+                            backMove(e.getX(i), e.getY(i));
+                        }
                         boolean commit = !canceled && rightSwipe.shouldCommitOnUp(backX);
                         rightSwipe.reset();
                         backEnd(commit);
@@ -2632,7 +2634,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             case MotionEvent.ACTION_CANCEL:
                 if (rightSwipe.isActive()) {
                     rightSwipe.reset();
-                    backHandoffPending = true;
+                    back.waitForCallback();
                     removeCallbacks(backCancelFallback);
                     postDelayed(backCancelFallback, BACK_HANDOFF_MS);
                 } else {
