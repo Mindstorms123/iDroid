@@ -1425,7 +1425,8 @@ func TestPassdOnDemand(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(xpc, "launchd.plist"), staleBytes, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(xpc, ".launchd.pruned"), []byte("p1-2-v35\n"), 0o644); err != nil {
+	// Match the stamp v35 wrote for this root (no App cryptex -> "-noapp" suffix).
+	if err := os.WriteFile(filepath.Join(xpc, ".launchd.pruned"), []byte("p1-2-v35-noapp\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := pruneLaunchdCache(root); err != nil {
