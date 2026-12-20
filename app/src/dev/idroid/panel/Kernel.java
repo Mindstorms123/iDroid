@@ -841,7 +841,10 @@ final class Kernel {
             if (end != End.UNKNOWN || child == null) ++generation;
         }
         if (end == End.UNKNOWN) {
-            if (child != null) closeVideo();  // leave unexpected exits to the boot watcher
+            if (child != null) {
+                closeVideo();  // what the screen says of it is the boot watcher's
+                BackgroundService.stop();  // here too: a restart in the background has no such watcher
+            }
             WifiLink.stop();
             return child != null ? status : -1;
         }
