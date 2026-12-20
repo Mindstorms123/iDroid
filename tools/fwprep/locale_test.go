@@ -1627,4 +1627,158 @@ func TestApplyPerformanceModeBackgroundRefresh(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("user_sets_true_after_corrupt_reenable", func(t *testing.T) {
+		newEntry := func(withValue bool, val bool) map[string]any {
+			e := map[string]any{"ask": false, "extra": "kept"}
+			if withValue {
+				e["value"] = val
+			}
+			return e
+		}
+		cases := []struct {
+			name         string
+			initial      map[string]any
+			corruptTries int
+		}{
+			{name: "false_one_corrupt_reenable", initial: newEntry(true, false), corruptTries: 1},
+			{name: "false_three_corrupt_reenables", initial: newEntry(true, false), corruptTries: 3},
+			{name: "value_absent_then_true", initial: newEntry(false, false), corruptTries: 2},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				root := t.TempDir()
+				us := writeUserSettingsTestPlist(t, root, map[string]any{
+					"restrictedBool": map[string]any{
+						"allowAutomaticAppUpdates": tc.initial,
+					},
+				})
+				if err := applyLocale(root, localeSettings{Performance: "yes"}); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(us, []byte("<bad"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := applyLocale(root, localeSettings{Performance: "no"}); err == nil {
+					t.Fatal("expected error for corrupt UserSettings.plist on exit")
+				}
+				for i := 0; i < tc.corruptTries; i++ {
+					if err := applyLocale(root, localeSettings{Performance: "yes"}); err == nil {
+						t.Fatalf("expected error on corrupt re-enable %d", i+1)
+					}
+				}
+
+				// iOS repairs UserSettings.plist with value=true before the next boot.
+				writeUserSettingsTestPlist(t, root, map[string]any{
+					"restrictedBool": map[string]any{
+						"allowAutomaticAppUpdates": newEntry(true, true),
+					},
+				})
+				if err := applyLocale(root, localeSettings{Performance: "yes"}); err != nil {
+					t.Fatal(err)
+				}
+				doc, _, _ := readUserSettingsTestPlist(t, us)
+				if entry, ok := autoUpdatesEntry(t, doc); !ok || entry["value"] != false {
+					t.Fatalf("boot after repair did not set value=false: %#v", doc)
+				}
+				if err := applyLocale(root, localeSettings{Performance: "no"}); err != nil {
+					t.Fatal(err)
+				}
+				doc, _, _ = readUserSettingsTestPlist(t, us)
+				entry, ok := autoUpdatesEntry(t, doc)
+				if !ok || entry["value"] != true || entry["ask"] != false || entry["extra"] != "kept" {
+					t.Fatalf("final exit did not restore true with metadata: %#v", doc)
+				}
+
+				// Subsequent normal cycle works cleanly with fresh baseline.
+				if err := applyLocale(root, localeSettings{Performance: "yes"}); err != nil {
+					t.Fatal(err)
+				}
+				writeUserSettingsTestPlist(t, root, map[string]any{
+					"restrictedBool": map[string]any{
+						"allowAutomaticAppUpdates": newEntry(true, false),
+					},
+				})
+				if err := applyLocale(root, localeSettings{Performance: "no"}); err != nil {
+					t.Fatal(err)
+				}
+				doc, _, _ = readUserSettingsTestPlist(t, us)
+				entry, ok = autoUpdatesEntry(t, doc)
+				if !ok || entry["value"] != true {
+					t.Fatalf("subsequent normal cycle did not restore true: %#v", doc)
+				}
+			})
+		}
+	})
+
+	t.Run("interrupted_between_stamp_and_disable_write", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("read-only directory does not block root")
+		}
+		root := t.TempDir()
+		us := writeUserSettingsTestPlist(t, root, map[string]any{
+			"restrictedBool": map[string]any{
+				"allowAutomaticAppUpdates": map[string]any{"ask": false, "value": false},
+			},
+		})
+		if err := applyLocale(root, localeSettings{Performance: "yes"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(us, []byte("<bad"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := applyLocale(root, localeSettings{Performance: "no"}); err == nil {
+			t.Fatal("expected error on corrupt exit")
+		}
+		if err := applyLocale(root, localeSettings{Performance: "yes"}); err == nil {
+			t.Fatal("expected error on corrupt re-enable")
+		}
+
+		// File is readable with value=true, but directory is read-only so disableBackgroundRefresh fails
+		// right after the updated stamp (BackgroundRefresh="true") is written.
+		writeUserSettingsTestPlist(t, root, map[string]any{
+			"restrictedBool": map[string]any{
+				"allowAutomaticAppUpdates": map[string]any{"ask": false, "value": true},
+			},
+		})
+		usDir := filepath.Dir(us)
+		if err := os.Chmod(usDir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(usDir, 0o755)
+		if err := applyLocale(root, localeSettings{Performance: "yes"}); err == nil {
+			t.Fatal("expected write error with read-only UserSettings directory")
+		}
+		raw, err := os.ReadFile(filepath.Join(root, localeStamp))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var st localeSettings
+		if err := json.Unmarshal(raw, &st); err != nil {
+			t.Fatal(err)
+		}
+		if st.PerfSaved == nil || st.PerfSaved.BackgroundRefresh != prefSavedTrue || !st.PerfSaved.BackgroundPending {
+			t.Fatalf("stamp did not persist true+pending before failed write: %#v", st.PerfSaved)
+		}
+
+		// Even if iOS writes value=false before the directory is writable again, final exit restores true.
+		if err := os.Chmod(usDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeUserSettingsTestPlist(t, root, map[string]any{
+			"restrictedBool": map[string]any{
+				"allowAutomaticAppUpdates": map[string]any{"ask": false, "value": false},
+			},
+		})
+		if err := applyLocale(root, localeSettings{Performance: "yes"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := applyLocale(root, localeSettings{Performance: "no"}); err != nil {
+			t.Fatal(err)
+		}
+		doc, _, _ := readUserSettingsTestPlist(t, us)
+		if entry, ok := autoUpdatesEntry(t, doc); !ok || entry["value"] != true {
+			t.Fatalf("final exit after interrupted write did not restore true: %#v", doc)
+		}
+	})
 }

@@ -241,10 +241,6 @@ func applyLocale(root string, want localeSettings) error {
 			if err != nil {
 				return err
 			}
-		} else if now, err := readUserSettingsBoolState(usPath); err == nil && now == prefSavedTrue {
-			// Performance mode only writes false, so the user has turned it on since. A file that is
-			// still unreadable keeps the baseline; disableBackgroundRefresh reports the error.
-			bg = now
 		}
 		saved = &perfSavedState{
 			ReduceMotion:       rm,
@@ -342,6 +338,21 @@ func applyLocale(root string, want localeSettings) error {
 	}
 
 	if perfActive && saved != nil && saved.BackgroundRefresh != "" && (enteringPerf || saved.BackgroundPending) {
+		// Performance mode only writes false, so a true is the user's: also one set in iOS since
+		// an earlier try failed, however often. Keep it before it is overwritten.
+		now, err := readUserSettingsBoolState(usPath)
+		if err != nil {
+			return err
+		}
+		if now == prefSavedTrue && saved.BackgroundRefresh != now {
+			saved.BackgroundRefresh = now
+			saved.BackgroundPending = true
+			pending := last
+			pending.PerfSaved = saved
+			if err := writeStamp(stamp, pending); err != nil {
+				return err
+			}
+		}
 		if err := disableBackgroundRefresh(usPath); err != nil {
 			return err
 		}
