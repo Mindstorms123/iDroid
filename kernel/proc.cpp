@@ -3007,8 +3007,12 @@ void consume_container(const char* path) {
   Proc& p = self();
   if (!p.pending_container[0] || strcmp(path, p.pending_container)) return;
   shm::Hold ch(p.container_lock);
-  snprintf(p.container, sizeof p.container, "%s", p.pending_container);
-  p.has_container.store(p.container[0] != '\0', std::memory_order_release);
+  // A process keeps its own container. containermanagerd issues the same class of token for
+  // another app's container it may use (Safari gets Passwords'): that is an extension only.
+  if (!p.container[0]) {
+    snprintf(p.container, sizeof p.container, "%s", p.pending_container);
+    p.has_container.store(p.container[0] != '\0', std::memory_order_release);
+  }
   p.pending_container[0] = 0;
 }
 
