@@ -2,9 +2,13 @@
 
 package dev.idroid.panel;
 
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
+import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.FileObserver;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 
@@ -14,10 +18,12 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 
 /**
- * Host JVM test for AirDropProvider and GuestAirDrop.common using minimal Android stubs in
+ * Host JVM test for AirDropProvider and GuestAirDrop using minimal Android stubs in
  * tests/host/airdrop-stubs/.
  */
 public final class AirDropProviderTest {
@@ -67,6 +73,304 @@ public final class AirDropProviderTest {
         } catch (IOException e) {
             return false;
         }
+    }
+
+    private static boolean intentRejected(File share) {
+        try {
+            GuestAirDrop.intent(share);
+            return false;
+        } catch (IOException e) {
+            return true;
+        }
+    }
+
+    private static String repeat(String s, int count) {
+        StringBuilder sb = new StringBuilder(s.length() * count);
+        for (int i = 0; i < count; i++) sb.append(s);
+        return sb.toString();
+    }
+
+    private static File makeShare(File dir, String name) throws IOException {
+        File s = new File(dir, name);
+        if (!s.mkdirs()) throw new IOException("mkdirs failed: " + s);
+        return s;
+    }
+
+    private static void testIntentAndLimits(Path tmp, AirDropProvider provider) throws Exception {
+        File store = tmp.resolve("intent-store").toFile();
+
+        // Text of exactly MAX_TEXT ASCII bytes stays EXTRA_TEXT.
+        File exact = makeShare(store, "exact-ascii");
+        String exactStr = repeat("a", GuestAirDrop.MAX_TEXT);
+        Files.write(new File(exact, ".text").toPath(), exactStr.getBytes(StandardCharsets.UTF_8));
+        Intent exactIntent = GuestAirDrop.intent(exact);
+        check("exact MAX_TEXT stays EXTRA_TEXT",
+                Intent.ACTION_SEND.equals(exactIntent.getAction())
+                        && "text/plain".equals(exactIntent.getType())
+                        && exactStr.equals(exactIntent.getStringExtra(Intent.EXTRA_TEXT))
+                        && exactIntent.getStream() == null
+                        && !new File(exact, "Text.txt").exists());
+
+        // MAX_TEXT + 1 bytes becomes Text.txt served via AirDropProvider with exact content.
+        File over = makeShare(store, "over-ascii");
+        String overStr = exactStr + "b";
+        byte[] overBytes = overStr.getBytes(StandardCharsets.UTF_8);
+        Files.write(new File(over, ".text").toPath(), overBytes);
+        Intent overIntent = GuestAirDrop.intent(over);
+        File overFile = new File(over, "Text.txt");
+        check("MAX_TEXT + 1 becomes Text.txt without EXTRA_TEXT",
+                Intent.ACTION_SEND.equals(overIntent.getAction())
+                        && "text/plain".equals(overIntent.getType())
+                        && overIntent.getStringExtra(Intent.EXTRA_TEXT) == null
+                        && overIntent.getStream() != null
+                        && overIntent.getStream().toString().endsWith("/over-ascii/Text.txt")
+                        && overFile.isFile()
+                        && Arrays.equals(overBytes, Files.readAllBytes(overFile.toPath())));
+
+        // Verify provider serves the generated Text.txt (relative to cache dir).
+        File pOver = makeShare(AirDropProvider.dir(new Context(tmp.resolve("cache").toFile())), "send-text-1");
+        Files.write(new File(pOver, ".text").toPath(), overBytes);
+        Intent pOverIntent = GuestAirDrop.intent(pOver);
+        try (ParcelFileDescriptor fd = provider.openFile(pOverIntent.getStream(), "r")) {
+            check("provider serves generated Text.txt",
+                    fd != null && Arrays.equals(overBytes, Files.readAllBytes(fd.getFile().toPath())));
+        }
+
+        // Umlauts: 'ä' is 2 bytes in UTF-8. MAX_TEXT/2 chars = MAX_TEXT bytes (EXTRA_TEXT); +1 byte => file.
+        File umlautFit = makeShare(store, "umlaut-fit");
+        String umlautStr = repeat("ä", GuestAirDrop.MAX_TEXT / 2);
+        byte[] umlautBytes = umlautStr.getBytes(StandardCharsets.UTF_8);
+        check("umlaut string is exactly MAX_TEXT UTF-8 bytes", umlautBytes.length == GuestAirDrop.MAX_TEXT);
+        Files.write(new File(umlautFit, ".text").toPath(), umlautBytes);
+        Intent umlautFitIntent = GuestAirDrop.intent(umlautFit);
+        check("umlaut MAX_TEXT UTF-8 bytes stays EXTRA_TEXT",
+                umlautStr.equals(umlautFitIntent.getStringExtra(Intent.EXTRA_TEXT))
+                        && umlautFitIntent.getStream() == null);
+
+        File umlautOver = makeShare(store, "umlaut-over");
+        String umlautOverStr = umlautStr + "ö";
+        byte[] umlautOverBytes = umlautOverStr.getBytes(StandardCharsets.UTF_8);
+        Files.write(new File(umlautOver, ".text").toPath(), umlautOverBytes);
+        Intent umlautOverIntent = GuestAirDrop.intent(umlautOver);
+        File umlautFile = new File(umlautOver, "Text.txt");
+        check("umlaut over MAX_TEXT UTF-8 bytes becomes Text.txt unchanged",
+                umlautOverIntent.getStringExtra(Intent.EXTRA_TEXT) == null
+                        && umlautOverIntent.getStream() != null
+                        && Arrays.equals(umlautOverBytes, Files.readAllBytes(umlautFile.toPath())));
+
+        // Existing Text.txt and Text 2.txt -> uses Text 3.txt without overwriting existing files.
+        File collide = makeShare(store, "collide");
+        Files.write(new File(collide, "Text.txt").toPath(), "keep1".getBytes(StandardCharsets.UTF_8));
+        Files.write(new File(collide, "Text 2.txt").toPath(), "keep2".getBytes(StandardCharsets.UTF_8));
+        Files.write(new File(collide, ".text").toPath(), overBytes);
+        Intent collideIntent = GuestAirDrop.intent(collide);
+        ArrayList<Uri> collideStreams = collideIntent.getStreams();
+        check("existing Text.txt and Text 2.txt picks Text 3.txt",
+                Intent.ACTION_SEND_MULTIPLE.equals(collideIntent.getAction())
+                        && collideStreams != null && collideStreams.size() == 3
+                        && "keep1".equals(new String(Files.readAllBytes(new File(collide, "Text.txt").toPath()), StandardCharsets.UTF_8))
+                        && "keep2".equals(new String(Files.readAllBytes(new File(collide, "Text 2.txt").toPath()), StandardCharsets.UTF_8))
+                        && Arrays.equals(overBytes, Files.readAllBytes(new File(collide, "Text 3.txt").toPath())));
+
+        // Large text together with an image file -> SEND_MULTIPLE with common MIME type */*.
+        File mixed = makeShare(store, "mixed");
+        Files.write(new File(mixed, "pic.jpg").toPath(), new byte[] {1, 2, 3});
+        Files.write(new File(mixed, ".text").toPath(), overBytes);
+        Intent mixedIntent = GuestAirDrop.intent(mixed);
+        ArrayList<Uri> mixedStreams = mixedIntent.getStreams();
+        check("large text with image produces SEND_MULTIPLE and */*",
+                Intent.ACTION_SEND_MULTIPLE.equals(mixedIntent.getAction())
+                        && "*/*".equals(mixedIntent.getType())
+                        && mixedIntent.getStringExtra(Intent.EXTRA_TEXT) == null
+                        && mixedStreams != null && mixedStreams.size() == 2
+                        && (mixedIntent.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0);
+
+        // Invalid / incomplete shares must be rejected.
+        File empty = makeShare(store, "empty");
+        check("empty share rejected", intentRejected(empty));
+
+        File withDir = makeShare(store, "with-dir");
+        Files.write(new File(withDir, "ok.jpg").toPath(), new byte[] {1});
+        if (!new File(withDir, "nested").mkdir()) throw new IOException("mkdir nested");
+        check("share containing directory rejected", intentRejected(withDir));
+
+        File outside = tmp.resolve("intent-outside.txt").toFile();
+        Files.write(outside.toPath(), "secret".getBytes(StandardCharsets.UTF_8));
+        File withLink = makeShare(store, "with-link");
+        Files.write(new File(withLink, "ok.jpg").toPath(), new byte[] {1});
+        Files.createSymbolicLink(new File(withLink, "link.txt").toPath(), outside.toPath());
+        check("share containing symlink rejected", intentRejected(withLink));
+
+        File textLink = makeShare(store, "text-link");
+        Files.createSymbolicLink(new File(textLink, ".text").toPath(), outside.toPath());
+        check("share with symlinked .text rejected", intentRejected(textLink));
+
+        File shareLink = new File(store, "share-link");
+        Files.createSymbolicLink(shareLink.toPath(), exact.toPath());
+        check("symlinked share directory rejected", intentRejected(shareLink));
+
+        File withHidden = makeShare(store, "with-hidden");
+        Files.write(new File(withHidden, ".extra").toPath(), new byte[] {1});
+        check("share with unknown hidden file rejected", intentRejected(withHidden));
+    }
+
+    private static void testStartFlowAndRewatch(Path tmp) throws Exception {
+        File cache = tmp.resolve("flow-cache").toFile();
+        Context ctx = new Context(cache);
+        File airDir = new File(cache, "root/private/var/mobile/Library/Caches/dev.idroid.airdrop");
+        File store = AirDropProvider.dir(ctx);
+        FileObserver.CREATED.clear();
+
+        // First start creates and starts one FileObserver.
+        GuestAirDrop.start(ctx);
+        check("start creates one observer", FileObserver.CREATED.size() == 1);
+        FileObserver o1 = FileObserver.CREATED.get(0);
+        check("first observer watching dir with DELETE_SELF and MOVE_SELF",
+                o1.watching && o1.path.equals(airDir.getPath())
+                        && (o1.mask & FileObserver.MOVED_TO) != 0
+                        && (o1.mask & FileObserver.DELETE_SELF) != 0
+                        && (o1.mask & FileObserver.MOVE_SELF) != 0);
+
+        // Calling start again on the same directory does not replace the observer.
+        GuestAirDrop.start(ctx);
+        check("repeated start without change keeps single observer",
+                FileObserver.CREATED.size() == 1 && o1.watching && o1.stops == 0);
+
+        // 1) Success -> Quick Share intent opened -> .opened, cache kept.
+        Activity panel = new Activity();
+        MainActivity.current = panel;
+        File s1 = makeShare(airDir, "send-ok");
+        Files.write(new File(s1, "a.jpg").toPath(), new byte[] {9, 8});
+        o1.onEvent(FileObserver.MOVED_TO, "send-ok");
+        check("success writes .opened and starts Quick Share",
+                new File(airDir, "send-ok.opened").isFile()
+                        && !new File(airDir, "send-ok.failed").exists()
+                        && panel.started.size() == 1
+                        && "com.google.android.gms".equals(panel.started.get(0).getPackage())
+                        && !panel.started.get(0).isChooser()
+                        && new File(store, "send-ok/a.jpg").isFile());
+
+        // 2) No window -> .failed, cache cleaned.
+        MainActivity.current = null;
+        File s2 = makeShare(airDir, "send-nowin");
+        Files.write(new File(s2, "a.jpg").toPath(), new byte[] {1});
+        o1.onEvent(FileObserver.MOVED_TO, "send-nowin");
+        check("no window writes .failed and deletes cache",
+                new File(airDir, "send-nowin.failed").isFile()
+                        && !new File(store, "send-nowin").exists());
+
+        // 3) Finishing window -> .failed, nothing opened, cache cleaned.
+        Activity finishing = new Activity();
+        finishing.finishing = true;
+        MainActivity.current = finishing;
+        File s3 = makeShare(airDir, "send-fin");
+        Files.write(new File(s3, "a.jpg").toPath(), new byte[] {1});
+        o1.onEvent(FileObserver.MOVED_TO, "send-fin");
+        check("finishing window writes .failed and deletes cache",
+                new File(airDir, "send-fin.failed").isFile()
+                        && finishing.started.isEmpty()
+                        && !new File(store, "send-fin").exists());
+
+        // 4) Destroyed window -> .failed, nothing opened, cache cleaned.
+        Activity destroyed = new Activity();
+        destroyed.destroyed = true;
+        MainActivity.current = destroyed;
+        File s4 = makeShare(airDir, "send-dest");
+        Files.write(new File(s4, "a.jpg").toPath(), new byte[] {1});
+        o1.onEvent(FileObserver.MOVED_TO, "send-dest");
+        check("destroyed window writes .failed and deletes cache",
+                new File(airDir, "send-dest.failed").isFile()
+                        && destroyed.started.isEmpty()
+                        && !new File(store, "send-dest").exists());
+
+        // 5) Arbitrary RuntimeException on Quick Share -> chooser fallback fails -> .failed, no crash.
+        Activity boom = new Activity();
+        boom.quickShareError = new IllegalStateException("boom");
+        boom.chooserError = new IllegalStateException("chooser boom");
+        MainActivity.current = boom;
+        File s5 = makeShare(airDir, "send-boom");
+        Files.write(new File(s5, "a.jpg").toPath(), new byte[] {1});
+        o1.onEvent(FileObserver.MOVED_TO, "send-boom");
+        check("RuntimeException on both writes .failed and deletes cache",
+                new File(airDir, "send-boom.failed").isFile()
+                        && boom.started.isEmpty()
+                        && !new File(store, "send-boom").exists());
+
+        // 6) Without Quick Share (ActivityNotFoundException) -> Android chooser opens -> .opened.
+        Activity noQs = new Activity();
+        noQs.quickShareError = new ActivityNotFoundException();
+        MainActivity.current = noQs;
+        File s6 = makeShare(airDir, "send-chooser");
+        Files.write(new File(s6, "a.jpg").toPath(), new byte[] {1});
+        o1.onEvent(FileObserver.MOVED_TO, "send-chooser");
+        check("ActivityNotFoundException falls back to chooser and writes .opened",
+                new File(airDir, "send-chooser.opened").isFile()
+                        && noQs.started.size() == 1
+                        && noQs.started.get(0).isChooser());
+
+        // 7) Chooser fails too -> .failed, cache cleaned.
+        Activity noQsFail = new Activity();
+        noQsFail.quickShareError = new SecurityException("denied");
+        noQsFail.chooserError = new ActivityNotFoundException();
+        MainActivity.current = noQsFail;
+        File s7 = makeShare(airDir, "send-chooser-fail");
+        Files.write(new File(s7, "a.jpg").toPath(), new byte[] {1});
+        o1.onEvent(FileObserver.MOVED_TO, "send-chooser-fail");
+        check("failed chooser writes .failed and deletes cache",
+                new File(airDir, "send-chooser-fail.failed").isFile()
+                        && noQsFail.started.isEmpty()
+                        && !new File(store, "send-chooser-fail").exists());
+
+        // 8) Invalid share via start() (empty) -> .failed, nothing opened, cache cleaned.
+        Activity badPanel = new Activity();
+        MainActivity.current = badPanel;
+        makeShare(airDir, "send-empty");
+        o1.onEvent(FileObserver.MOVED_TO, "send-empty");
+        check("empty share via start writes .failed and opens nothing",
+                new File(airDir, "send-empty.failed").isFile()
+                        && badPanel.started.isEmpty()
+                        && !new File(store, "send-empty").exists());
+
+        // 9) Directory deleted and recreated WITH DELETE_SELF event.
+        o1.onEvent(FileObserver.DELETE_SELF, null);
+        check("DELETE_SELF stops old observer", !o1.watching && o1.stops == 1);
+        File movedOld1 = new File(cache, "old-dir-1");
+        if (!airDir.renameTo(movedOld1)) throw new IOException("rename old dir 1 failed");
+        if (!airDir.mkdirs()) throw new IOException("recreate dir 1 failed");
+        GuestAirDrop.start(ctx);
+        check("start after DELETE_SELF creates new observer", FileObserver.CREATED.size() == 2);
+        FileObserver o2 = FileObserver.CREATED.get(1);
+        check("new observer watching and old stopped", o2.watching && !o1.watching);
+
+        // 10) Directory replaced WITHOUT DELETE_SELF, with a waiting share already inside.
+        File movedOld2 = new File(cache, "old-dir-2");
+        if (!airDir.renameTo(movedOld2)) throw new IOException("rename old dir 2 failed");
+        if (!airDir.mkdirs()) throw new IOException("recreate dir 2 failed");
+        Activity rewatchPanel = new Activity();
+        MainActivity.current = rewatchPanel;
+        File waiting = makeShare(airDir, "send-waiting");
+        Files.write(new File(waiting, "w.jpg").toPath(), new byte[] {4, 5});
+        GuestAirDrop.start(ctx);
+        check("start detects replaced dir without DELETE_SELF and stops o2",
+                FileObserver.CREATED.size() == 3 && !o2.watching && o2.stops == 1);
+        FileObserver o3 = FileObserver.CREATED.get(2);
+        check("waiting share opened exactly once on rewatch",
+                o3.watching && rewatchPanel.started.size() == 1
+                        && new File(airDir, "send-waiting.opened").isFile());
+
+        // 11) Late DELETE_SELF / MOVE_SELF from old observers must NOT stop o3.
+        o1.onEvent(FileObserver.DELETE_SELF, null);
+        o2.onEvent(FileObserver.DELETE_SELF, null);
+        o2.onEvent(FileObserver.MOVE_SELF, null);
+        check("late DELETE_SELF/MOVE_SELF from old observer leaves new observer watching",
+                o3.watching && o3.stops == 0);
+
+        // 12) MOVE_SELF on active observer stops it so next start creates o4.
+        o3.onEvent(FileObserver.MOVE_SELF, null);
+        check("MOVE_SELF stops active observer", !o3.watching && o3.stops == 1);
+        GuestAirDrop.start(ctx);
+        check("start after MOVE_SELF creates new observer",
+                FileObserver.CREATED.size() == 4 && FileObserver.CREATED.get(3).watching);
     }
 
     public static void main(String[] args) throws Exception {
@@ -159,10 +463,10 @@ public final class AirDropProviderTest {
             // Directory itself is not a file.
             check("openFile rejects directory", openRejected(p, Uri.parse(auth + "/send-1-100-1/sub"), "r"));
 
-            // Check symlink escaping cache/airdrop (reported separately if accepted).
+            // Symlink escaping cache/airdrop must be rejected by both openFile and query.
             Uri symUri = AirDropProvider.uri(symlink);
-            boolean symRejected = openMissing(p, symUri);
-            System.out.println("info symlink escape rejected: " + symRejected);
+            check("openFile rejects symlink escape", openMissing(p, symUri));
+            check("query returns null for symlink escape", p.query(symUri, null, null, null, null) == null);
 
             // Mutating ContentProvider methods must fail.
             boolean insertThrew = false, deleteThrew = false, updateThrew = false;
@@ -189,6 +493,9 @@ public final class AirDropProviderTest {
                     "*/*".equals(GuestAirDrop.common("image/*", "application/pdf")));
             check("common(*/*, image/jpeg) == */*",
                     "*/*".equals(GuestAirDrop.common("*/*", "image/jpeg")));
+
+            testIntentAndLimits(tmp, p);
+            testStartFlowAndRewatch(tmp);
 
             if (failures > 0) {
                 System.err.println(failures + " checks failed");

@@ -1159,7 +1159,6 @@ public final class MainActivity extends Activity {
         // PanelLink's connect handshake never sends its default (ring=true) ahead
         // of the actual Android ringer mode (#1103).
         startLink.ringer(audio.getRingerMode() == android.media.AudioManager.RINGER_MODE_NORMAL);
-        if (Device.current(this) == Device.PHONE) GuestAirDrop.start(this);
         final AudioLink startSound = new AudioLink();
         sound = startSound;
         syncMacDisplay();

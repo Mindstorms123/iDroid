@@ -5,5 +5,6 @@ package dev.idroid.panel;
 import android.app.Activity;
 
 final class MainActivity {
-    static Activity shown() { return null; }
+    static Activity current;
+    static Activity shown() { return current; }
 }

@@ -86,7 +86,10 @@ int main() {
   static constexpr char kWant[] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-airdrop.dylib";
   static constexpr char kCustom[] = "DYLD_INSERT_LIBRARIES=/usr/local/lib/custom.dylib";
 
-  char dir[] = "/tmp/airdrop-env-test-XXXXXX";
+  const char* tmp = getenv("TMPDIR");
+  if (!tmp || !*tmp) tmp = access("/data/local/tmp", W_OK) == 0 ? "/data/local/tmp" : "/tmp";
+  char dir[idroid::path::kMax];
+  snprintf(dir, sizeof dir, "%s/airdrop-env-test-XXXXXX", tmp);
   if (!mkdtemp(dir)) idroid::fatal("mkdtemp failed");
   snprintf(g_dylib_host, sizeof g_dylib_host, "%s/idroid-airdrop.dylib", dir);
 
