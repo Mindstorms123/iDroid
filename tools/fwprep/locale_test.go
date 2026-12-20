@@ -1168,4 +1168,292 @@ func TestApplyPerformanceModeBackgroundRefresh(t *testing.T) {
 			t.Fatalf("corrupt file modified on catchup")
 		}
 	})
+
+	t.Run("preserves_metadata_when_value_absent", func(t *testing.T) {
+		root := t.TempDir()
+		us := writeUserSettingsTestPlist(t, root, map[string]any{
+			"restrictedBool": map[string]any{
+				"allowAutomaticAppUpdates": map[string]any{
+					"ask":   false,
+					"extra": "kept",
+				},
+			},
+		})
+		if err := applyLocale(root, localeSettings{Performance: "yes"}); err != nil {
+			t.Fatal(err)
+		}
+		doc, format, mode := readUserSettingsTestPlist(t, us)
+		entry, ok := autoUpdatesEntry(t, doc)
+		if !ok || entry["ask"] != false || entry["extra"] != "kept" || entry["value"] != false ||
+			format != plist.XMLFormat || mode != 0o600 {
+			t.Fatalf("unexpected entry after enable: %#v format=%d mode=%o", doc, format, mode)
+		}
+		if err := applyLocale(root, localeSettings{Performance: "no"}); err != nil {
+			t.Fatal(err)
+		}
+		doc, format, mode = readUserSettingsTestPlist(t, us)
+		entry, ok = autoUpdatesEntry(t, doc)
+		if !ok || entry["ask"] != false || entry["extra"] != "kept" ||
+			format != plist.XMLFormat || mode != 0o600 {
+			t.Fatalf("metadata lost on disable: %#v format=%d mode=%o", doc, format, mode)
+		}
+		if _, hasValue := entry["value"]; hasValue {
+			t.Fatalf("value was not removed on disable: %#v", entry)
+		}
+
+		// User turns value on in iOS while perf mode is active: keep user's choice and metadata.
+		if err := applyLocale(root, localeSettings{Performance: "yes"}); err != nil {
+			t.Fatal(err)
+		}
+		writeUserSettingsTestPlist(t, root, map[string]any{
+			"restrictedBool": map[string]any{
+				"allowAutomaticAppUpdates": map[string]any{
+					"ask":   false,
+					"extra": "kept",
+					"value": true,
+				},
+			},
+		})
+		if err := applyLocale(root, localeSettings{Performance: "no"}); err != nil {
+			t.Fatal(err)
+		}
+		doc, _, _ = readUserSettingsTestPlist(t, us)
+		entry, ok = autoUpdatesEntry(t, doc)
+		if !ok || entry["value"] != true || entry["ask"] != false || entry["extra"] != "kept" {
+			t.Fatalf("user override lost metadata or value: %#v", doc)
+		}
+
+		// Old stamp format with "absent" still removes the entire dictionary.
+		writeUserSettingsTestPlist(t, root, map[string]any{
+			"restrictedBool": map[string]any{
+				"allowAutomaticAppUpdates": map[string]any{"ask": false, "value": false},
+			},
+		})
+		stamp := filepath.Join(root, localeStamp)
+		raw, err := json.Marshal(localeSettings{
+			Performance: "yes",
+			PerfSaved: &perfSavedState{
+				ReduceMotion:       prefSavedFalse,
+				ReduceTransparency: prefSavedFalse,
+				BackgroundRefresh:  prefSavedAbsent,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(stamp, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := applyLocale(root, localeSettings{Performance: "no"}); err != nil {
+			t.Fatal(err)
+		}
+		doc, _, _ = readUserSettingsTestPlist(t, us)
+		if _, present := autoUpdatesEntry(t, doc); present {
+			t.Fatalf("legacy absent stamp did not delete whole entry: %#v", doc)
+		}
+	})
+
+	t.Run("failed_exit_does_not_replay_accessibility", func(t *testing.T) {
+		root := t.TempDir()
+		prefs := filepath.Join(root, "private/var/mobile/Library/Preferences")
+		ax := filepath.Join(prefs, "com.apple.Accessibility.plist")
+		if err := os.MkdirAll(prefs, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := writePlist(ax, map[string]any{
+			"ReduceMotionEnabled":               false,
+			"EnhancedBackgroundContrastEnabled": false,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		us := writeUserSettingsTestPlist(t, root, map[string]any{
+			"restrictedBool": map[string]any{
+				"allowAutomaticAppUpdates": map[string]any{"ask": false, "value": true},
+			},
+		})
+		if err := applyLocale(root, localeSettings{ReduceMotion: "no", Performance: "yes"}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Corrupt UserSettings.plist before disabling performance mode.
+		bad := []byte("<not valid plist")
+		if err := os.WriteFile(us, bad, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := applyLocale(root, localeSettings{ReduceMotion: "no", Performance: "no"}); err == nil {
+			t.Fatal("expected error for corrupt UserSettings.plist on exit")
+		}
+		if axDoc := readDict(t, ax); axDoc["ReduceMotionEnabled"] != false || axDoc["EnhancedBackgroundContrastEnabled"] != false {
+			t.Fatalf("accessibility not restored on failed exit: %#v", axDoc)
+		}
+
+		// User turns both accessibility settings on inside iOS while UserSettings.plist is still corrupt.
+		if err := writePlist(ax, map[string]any{
+			"ReduceMotionEnabled":               true,
+			"EnhancedBackgroundContrastEnabled": true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := applyLocale(root, localeSettings{ReduceMotion: "no", Performance: "no"}); err == nil {
+			t.Fatal("expected error while UserSettings.plist is still corrupt")
+		}
+		if axDoc := readDict(t, ax); axDoc["ReduceMotionEnabled"] != true || axDoc["EnhancedBackgroundContrastEnabled"] != true {
+			t.Fatalf("failed retry replayed old accessibility values: %#v", axDoc)
+		}
+
+		// Repair UserSettings.plist (still carrying our false): next boot finishes only Background App Refresh.
+		writeUserSettingsTestPlist(t, root, map[string]any{
+			"restrictedBool": map[string]any{
+				"allowAutomaticAppUpdates": map[string]any{"ask": false, "value": false},
+			},
+		})
+		if err := applyLocale(root, localeSettings{ReduceMotion: "no", Performance: "no"}); err != nil {
+			t.Fatal(err)
+		}
+		if axDoc := readDict(t, ax); axDoc["ReduceMotionEnabled"] != true || axDoc["EnhancedBackgroundContrastEnabled"] != true {
+			t.Fatalf("completed retry overwrote in-iOS accessibility choices: %#v", axDoc)
+		}
+		usDoc, _, _ := readUserSettingsTestPlist(t, us)
+		if entry, ok := autoUpdatesEntry(t, usDoc); !ok || entry["value"] != true || entry["ask"] != false {
+			t.Fatalf("Background App Refresh not restored after repair: %#v", usDoc)
+		}
+		var saved localeSettings
+		raw, err := os.ReadFile(filepath.Join(root, localeStamp))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &saved); err != nil {
+			t.Fatal(err)
+		}
+		if saved.Performance != "no" || saved.PerfSaved != nil {
+			t.Fatalf("stamp not cleared after completed exit: %#v", saved)
+		}
+	})
+
+	t.Run("reenable_while_background_restore_pending", func(t *testing.T) {
+		root := t.TempDir()
+		prefs := filepath.Join(root, "private/var/mobile/Library/Preferences")
+		ax := filepath.Join(prefs, "com.apple.Accessibility.plist")
+		if err := os.MkdirAll(prefs, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := writePlist(ax, map[string]any{
+			"ReduceMotionEnabled":               false,
+			"EnhancedBackgroundContrastEnabled": false,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		us := writeUserSettingsTestPlist(t, root, map[string]any{
+			"restrictedBool": map[string]any{
+				"allowAutomaticAppUpdates": map[string]any{"ask": false, "value": true},
+			},
+		})
+		if err := applyLocale(root, localeSettings{ReduceMotion: "no", Performance: "yes"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(us, []byte("<bad"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := applyLocale(root, localeSettings{ReduceMotion: "no", Performance: "no"}); err == nil {
+			t.Fatal("expected error for corrupt UserSettings.plist on exit")
+		}
+
+		// User enables ReduceMotion in iOS, repairs UserSettings.plist (still false),
+		// and re-enables performance mode while BackgroundRefresh=true is still pending.
+		if err := writePlist(ax, map[string]any{
+			"ReduceMotionEnabled":               true,
+			"EnhancedBackgroundContrastEnabled": false,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		writeUserSettingsTestPlist(t, root, map[string]any{
+			"restrictedBool": map[string]any{
+				"allowAutomaticAppUpdates": map[string]any{"ask": false, "value": false},
+			},
+		})
+		if err := applyLocale(root, localeSettings{ReduceMotion: "no", Performance: "yes"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := applyLocale(root, localeSettings{ReduceMotion: "no", Performance: "no"}); err != nil {
+			t.Fatal(err)
+		}
+		if axDoc := readDict(t, ax); axDoc["ReduceMotionEnabled"] != true || axDoc["EnhancedBackgroundContrastEnabled"] != false {
+			t.Fatalf("re-enable lost updated accessibility baseline: %#v", axDoc)
+		}
+		usDoc, _, _ := readUserSettingsTestPlist(t, us)
+		if entry, ok := autoUpdatesEntry(t, usDoc); !ok || entry["value"] != true {
+			t.Fatalf("re-enable lost original Background App Refresh value: %#v", usDoc)
+		}
+	})
+
+	t.Run("reenable_while_still_corrupt_and_partial_cpu_toggle", func(t *testing.T) {
+		root := t.TempDir()
+		prefs := filepath.Join(root, "private/var/mobile/Library/Preferences")
+		ax := filepath.Join(prefs, "com.apple.Accessibility.plist")
+		if err := os.MkdirAll(prefs, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := writePlist(ax, map[string]any{
+			"ReduceMotionEnabled":               false,
+			"EnhancedBackgroundContrastEnabled": false,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		us := writeUserSettingsTestPlist(t, root, map[string]any{
+			"restrictedBool": map[string]any{
+				"allowAutomaticAppUpdates": map[string]any{"ask": false, "value": true},
+			},
+		})
+		if err := applyLocale(root, localeSettings{ReduceMotion: "no", Performance: "yes"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(us, []byte("<bad"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := applyLocale(root, localeSettings{ReduceMotion: "no", Performance: "no"}); err == nil {
+			t.Fatal("expected error for corrupt UserSettings.plist on exit")
+		}
+
+		// Partial CPU rendering toggle while BackgroundRefresh restore is pending must not
+		// resurrect saved accessibility state.
+		if err := applyLocale(root, localeSettings{ReduceTransparency: "yes"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := applyLocale(root, localeSettings{ReduceTransparency: "no"}); err != nil {
+			t.Fatal(err)
+		}
+		if axDoc := readDict(t, ax); axDoc["EnhancedBackgroundContrastEnabled"] != false {
+			t.Fatalf("CPU rendering toggle did not undo ReduceTransparency: %#v", axDoc)
+		}
+
+		// User turns ReduceMotion on in iOS and re-enables perf mode while UserSettings.plist
+		// is still corrupt; repairing it and completing ON->OFF preserves both baselines.
+		if err := writePlist(ax, map[string]any{
+			"ReduceMotionEnabled":               true,
+			"EnhancedBackgroundContrastEnabled": false,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := applyLocale(root, localeSettings{ReduceMotion: "no", Performance: "yes"}); err == nil {
+			t.Fatal("expected error while UserSettings.plist is still corrupt on re-enable")
+		}
+		writeUserSettingsTestPlist(t, root, map[string]any{
+			"restrictedBool": map[string]any{
+				"allowAutomaticAppUpdates": map[string]any{"ask": false, "value": false},
+			},
+		})
+		if err := applyLocale(root, localeSettings{ReduceMotion: "no", Performance: "yes"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := applyLocale(root, localeSettings{ReduceMotion: "no", Performance: "no"}); err != nil {
+			t.Fatal(err)
+		}
+		if axDoc := readDict(t, ax); axDoc["ReduceMotionEnabled"] != true || axDoc["EnhancedBackgroundContrastEnabled"] != false {
+			t.Fatalf("accessibility baseline lost after corrupt re-enable: %#v", axDoc)
+		}
+		usDoc, _, _ := readUserSettingsTestPlist(t, us)
+		if entry, ok := autoUpdatesEntry(t, usDoc); !ok || entry["value"] != true {
+			t.Fatalf("original Background App Refresh value lost after corrupt re-enable: %#v", usDoc)
+		}
+	})
 }

@@ -45,9 +45,10 @@ type localeSettings struct {
 }
 
 const (
-	prefSavedAbsent = "absent"
-	prefSavedTrue   = "true"
-	prefSavedFalse  = "false"
+	prefSavedAbsent      = "absent"
+	prefSavedValueAbsent = "value_absent"
+	prefSavedTrue        = "true"
+	prefSavedFalse       = "false"
 )
 
 type perfSavedState struct {
@@ -55,6 +56,10 @@ type perfSavedState struct {
 	ReduceTransparency string `json:"reducetransparency,omitempty"`
 	BackgroundRefresh  string `json:"backgroundrefresh,omitempty"`
 	BackgroundPending  bool   `json:"backgroundpending,omitempty"`
+}
+
+func (s *perfSavedState) hasAccessibility() bool {
+	return s != nil && (s.ReduceMotion != "" || s.ReduceTransparency != "")
 }
 
 var kbName = regexp.MustCompile(`^[a-z]{2,3}_[A-Z]{2}$`)
@@ -217,7 +222,7 @@ func applyLocale(root string, want localeSettings) error {
 	perfActive := want.Performance == "yes" || (want.Performance == "" && last.Performance == "yes")
 
 	saved := last.PerfSaved
-	if enteringPerf && saved == nil {
+	if enteringPerf && !saved.hasAccessibility() {
 		rm, err := readPlistBoolState(axPath, "ReduceMotionEnabled")
 		if err != nil {
 			return err
@@ -226,9 +231,16 @@ func applyLocale(root string, want localeSettings) error {
 		if err != nil {
 			return err
 		}
-		bg, err := readUserSettingsBoolState(usPath)
-		if err != nil {
-			return err
+		// Keep an already saved BackgroundRefresh baseline if re-enabling while its restore is pending.
+		bg := ""
+		if saved != nil {
+			bg = saved.BackgroundRefresh
+		}
+		if bg == "" {
+			bg, err = readUserSettingsBoolState(usPath)
+			if err != nil {
+				return err
+			}
 		}
 		saved = &perfSavedState{
 			ReduceMotion:       rm,
@@ -260,11 +272,12 @@ func applyLocale(root string, want localeSettings) error {
 		}
 	}
 
-	if saved != nil {
+	if saved.hasAccessibility() {
 		updatePerfSavedBool(&saved.ReduceMotion, want.ReduceMotion, last.ReduceMotion)
 		updatePerfSavedBool(&saved.ReduceTransparency, want.ReduceTransparency, last.ReduceTransparency)
 	}
 
+	restoreAx := saved == nil || saved.hasAccessibility()
 	ax := map[string]any{}
 	var axRemove []string
 	if want.BoldText != "" && want.BoldText != last.BoldText {
@@ -283,7 +296,7 @@ func applyLocale(root string, want localeSettings) error {
 				ax["EnhancedBackgroundContrastEnabled"] = true
 			}
 		}
-	} else if exitingPerf {
+	} else if exitingPerf && restoreAx {
 		if saved != nil {
 			restorePlistBool(saved, func(s *perfSavedState) string { return s.ReduceMotion },
 				"ReduceMotionEnabled", true, ax, &axRemove)
@@ -307,6 +320,19 @@ func applyLocale(root string, want localeSettings) error {
 	}
 	if len(ax) > 0 || len(axRemove) > 0 {
 		if err := applyPlistKeys(axPath, ax, axRemove); err != nil {
+			return err
+		}
+	}
+	if exitingPerf && saved != nil && saved.BackgroundRefresh != "" {
+		// Record completed accessibility restoration before touching UserSettings.plist
+		// so a failure or kill there does not replay old accessibility values on later boots.
+		saved.ReduceMotion = ""
+		saved.ReduceTransparency = ""
+		saved.BackgroundPending = false
+		pending := stampAfter(last, want)
+		pending.Performance = "no"
+		pending.PerfSaved = saved
+		if err := writeStamp(stamp, pending); err != nil {
 			return err
 		}
 	}
@@ -408,10 +434,13 @@ func readUserSettings(path string) (doc map[string]any, format int, mode os.File
 
 func userSettingsBoolState(doc map[string]any) string {
 	rb, _ := doc["restrictedBool"].(map[string]any)
-	entry, _ := rb["allowAutomaticAppUpdates"].(map[string]any)
-	val, ok := entry["value"]
+	entry, ok := rb["allowAutomaticAppUpdates"].(map[string]any)
 	if !ok {
 		return prefSavedAbsent
+	}
+	val, ok := entry["value"]
+	if !ok {
+		return prefSavedValueAbsent
 	}
 	return boolState(val)
 }
@@ -473,6 +502,8 @@ func restoreBackgroundRefresh(path, savedState string) error {
 	switch savedState {
 	case prefSavedTrue:
 		entry["value"] = true
+	case prefSavedValueAbsent:
+		delete(entry, "value")
 	case prefSavedAbsent:
 		delete(rb, "allowAutomaticAppUpdates")
 	default:
