@@ -203,11 +203,16 @@ final class LogShare {
     // ProcessBuilder truncates ikernel.log even if the user only reopens the app to
     // share a failure. Keep one bounded tail per device, never a growing log history.
     static void beforeBoot(File home) {
-        File previous = new File(home, PREVIOUS);
+        keepTail(home, "ikernel.log", PREVIOUS, PREVIOUS_BYTES);
+    }
+
+    /** Keeps the last bytes of a log, in whole lines, under another name. */
+    static void keepTail(File home, String log, String as, int bytes) {
+        File previous = new File(home, as);
         File tmp = null;
-        try (RandomAccessFile in = new RandomAccessFile(new File(home, "ikernel.log"), "r")) {
+        try (RandomAccessFile in = new RandomAccessFile(new File(home, log), "r")) {
             long end = in.length();
-            long start = Math.max(0, end - PREVIOUS_BYTES);
+            long start = Math.max(0, end - bytes);
             in.seek(start == 0 ? 0 : start - 1);
             int preceding = start == 0 ? '\n' : in.read();
             byte[] data = new byte[(int) (end - start)];

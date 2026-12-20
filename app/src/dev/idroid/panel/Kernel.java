@@ -44,6 +44,7 @@ final class Kernel {
     private static Process process;  // the first ikernel process (launchd), if this app process started it
     private static VideoDecoderLink video;  // owned by this boot, not by an Activity
     private static boolean restartingForGpu;  // the next boot replaces one that lost its GPU, guarded by Kernel.class
+    private static boolean gpuGaveUp;  // it lost the GPU again and stays off until iDroid is opened again, likewise
     private static boolean shuttingDown;  // terminal for this app process, guarded by Kernel.class
     private static volatile int generation;  // one more for each boot, to tell a watcher its boot is gone
     private static final Object bootLock = new Object();  // a boot beginning and a watcher reporting do not cross
@@ -116,6 +117,7 @@ final class Kernel {
     private static State boot(Context c, boolean safe) {
         final boolean restartedForGpu = restartingForGpu;
         restartingForGpu = false;  // of this call alone, also where it starts nothing
+        gpuGaveUp = false;
         if (!hasFirmware(c)) return State.NO_FIRMWARE;
         if (process != null && process.isAlive()) {
             if (Device.current(c).wifiBridge()) WifiLink.start(c);
@@ -514,6 +516,7 @@ final class Kernel {
     static synchronized void switchTo(Context c, Device d) {
         synchronized (bootLock) { ++generation; }  // retire even a watcher without a Process
         BackgroundService.stop();
+        gpuGaveUp = false;  // of the device that was left
         WifiLink.stop();
         ExitReport.finish();
         killAll();
@@ -851,6 +854,16 @@ final class Kernel {
         return -1;
     }
 
+    /** Whether iOS is off because a restart did not help against the loss of the GPU. */
+    static synchronized boolean gpuGaveUp() {
+        return gpuGaveUp;
+    }
+
+    /** The panel that said so was left: the next one boots. */
+    static synchronized void gpuGaveUpSeen() {
+        gpuGaveUp = false;
+    }
+
     /** Shown instead of a restart when a restarted system soon loses its GPU again (MainActivity). */
     static volatile Runnable onGpuLost;
 
@@ -882,16 +895,17 @@ final class Kernel {
             ++generation;  // the end that follows is intended: no watcher reports it as a failure
         }
         Log.e(TAG, "the GPU's device was lost: " + (restart ? "restarting" : "not restarting again"));
-        File home = home(app);
-        shutdown();
+        // The service stays for the next boot: Android may refuse to start it from the background.
+        powerOff();
         // The next boot clears the host's log. This one says what the driver reported.
-        try {
-            java.nio.file.Files.copy(new File(home, "gpu-host.log").toPath(), new File(home, "gpu-host.lost.log").toPath(),
-                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-        } catch (IOException e) {
-            Log.w(TAG, "cannot keep the GPU host's log", e);
+        LogShare.keepTail(home(app), "gpu-host.log", "gpu-host.lost.log", 1 << 20);
+        if (restart && !awaitPanelGone(app)) {  // boot() would take what still answers for a running iOS
+            Log.e(TAG, "the old iOS still answers");
+            restart = false;
         }
         if (!restart) {
+            BackgroundService.stop();
+            gpuGaveUp = true;
             Runnable lost = onGpuLost;
             if (lost != null) lost.run();
             return;
@@ -903,8 +917,7 @@ final class Kernel {
         EndListener listener = onEnd;
         if (listener != null) listener.onEnd(true);
         else boot(app);
-        // shutdown() ended it, and in the background no activity comes to start it again.
-        if (process != null) BackgroundService.start(app);
+        if (process == null) BackgroundService.stop();
     }
 
     private static long procStartTime(int pid) {
@@ -976,6 +989,11 @@ final class Kernel {
     /** Powers the phone off: ends every guest process. */
     static synchronized void shutdown() {
         BackgroundService.stop();
+        gpuGaveUp = false;
+        powerOff();
+    }
+
+    private static void powerOff() {
         WifiLink.stop();
         ExitReport.finish();
         TorchLink.turnOff();
@@ -991,9 +1009,17 @@ final class Kernel {
     static synchronized void restart(Context c) {
         synchronized (bootLock) { ++generation; }  // a watcher's end belongs to this boot, not a failure
         shutdown();
+        awaitPanelGone(c);
+    }
+
+    /** Waits for a killed system's panel link to close. False if it still answers. */
+    private static boolean awaitPanelGone(Context c) {
         long deadline = android.os.SystemClock.uptimeMillis() + PANEL_GONE_MS;
-        while (panelAnswers(c) && android.os.SystemClock.uptimeMillis() < deadline)
+        while (panelAnswers(c)) {
+            if (android.os.SystemClock.uptimeMillis() >= deadline) return false;
             android.os.SystemClock.sleep(50);
+        }
+        return true;
     }
 
     /** Whether `value` is a valid non-empty ASCII alphanumeric serial number. */
