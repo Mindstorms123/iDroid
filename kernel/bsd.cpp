@@ -3765,7 +3765,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           sandbox::release_extension(h);
           return Sys::fail(d::EFAULT_);
         }
-        if (cpath[0]) proc::consume_container(cpath);
+        if (cpath[0]) sandbox::assign_container(h, cpath);
         return Sys::ok();
       }
       if (policy && strcmp(policy, "Sandbox") == 0 && call == 7) {

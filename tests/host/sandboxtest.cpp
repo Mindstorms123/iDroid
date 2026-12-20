@@ -296,6 +296,25 @@ static void test_extension_table_and_policy() {
   exts.clear();
   check("selective clear revokes active entry",
         exts.count() == 0 && !exts.allows(app_b, false) && !exts.release(h_one));
+
+  // ExtensionTable::grant upgrades a no-access entry and rejects invalid/inactive handles or paths.
+  int64_t h_grant = exts.add(sb::Access::kNone, nullptr);
+  check("grant rejects invalid handles (0, -1)",
+        !exts.grant(0, sb::Access::kReadWrite, app_b) &&
+            !exts.grant(-1, sb::Access::kReadWrite, app_b));
+  check("grant rejects unknown handle", !exts.grant(h_grant + 1000, sb::Access::kReadWrite, app_b));
+  check("grant rejects invalid paths",
+        !exts.grant(h_grant, sb::Access::kReadWrite, nullptr) &&
+            !exts.grant(h_grant, sb::Access::kReadWrite, "") &&
+            !exts.grant(h_grant, sb::Access::kReadWrite, "relative/path") &&
+            !exts.allows(app_b, false));
+  check("grant succeeds on active no-access entry",
+        exts.grant(h_grant, sb::Access::kReadWrite, app_b) &&
+            exts.allows(app_b, false) && exts.allows(app_b, true) && !exts.allows(app_a2, false));
+  check("release revokes granted entry",
+        exts.release(h_grant) && !exts.allows(app_b, false) && !exts.allows(app_b, true) &&
+            !exts.release(h_grant));
+  check("grant rejects released handle", !exts.grant(h_grant, sb::Access::kReadWrite, app_b));
 }
 
 static void test_container_manager_auth() {

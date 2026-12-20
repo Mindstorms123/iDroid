@@ -247,10 +247,8 @@ int consume_extension(const char* tok, size_t tok_len, int64_t* handle_out,
   if (!verify_token(g_shared->key, tok, tok_len, proc::self_pid(), &f)) return d::EINVAL_;
 
   const bool is_container = strcmp(f.ext_class, "com.apple.sandbox.container") == 0;
-  // The first container token names the process's own container, which needs no extension. A
-  // later one is for another app's container (Safari gets Passwords') and is an extension.
-  const bool own_container = is_container && !proc::has_container();
-  Access mode = own_container ? Access::kNone : classify_extension(f.ext_class, f.type, f.subject);
+  // A container's access is decided in assign_container, once the caller has its handle.
+  Access mode = is_container ? Access::kNone : classify_extension(f.ext_class, f.type, f.subject);
   char canon[kMaxPathLen] = {};
   if (mode != Access::kNone) {
     // Use the already-canonicalized subject authenticated in the token without re-resolving
@@ -270,6 +268,12 @@ int consume_extension(const char* tok, size_t tok_len, int64_t* handle_out,
   }
   if (handle_out) *handle_out = handle;
   return 0;
+}
+
+void assign_container(int64_t handle, const char* path) {
+  if (proc::consume_container(path)) return;
+  std::lock_guard<std::mutex> lock(g_ext_mu);
+  g_exts.grant(handle, Access::kReadWrite, path);  // not if it was released meanwhile
 }
 
 int release_extension(int64_t handle) {
