@@ -69,7 +69,7 @@ static bool issue_and_consume_token(int32_t pid, const char* path, int64_t* hand
 }
 
 static bool issue_and_consume_container(int32_t pid, const char* path, int64_t* handle_out) {
-  char cpath[512] = {};
+  char cpath[sandbox::kMaxSubjectLen] = {};
   if (!issue_and_consume_token(pid, path, handle_out, cpath, sizeof cpath)) return false;
   sandbox::assign_container(*handle_out, cpath);
   return true;
@@ -148,7 +148,7 @@ int main() {
   check(proc::set_container(pid, nullptr) && !proc::has_container(),
         "clear container before race scenario");
   int64_t h_race = -1;
-  char cpath_race[512] = {};
+  char cpath_race[sandbox::kMaxSubjectLen] = {};
   check(issue_and_consume_token(pid, kAppB, &h_race, cpath_race, sizeof cpath_race) && h_race > 0,
         "consume token for B while process has no container");
   check(proc::set_container(pid, kAppA), "set own container to A before assign_container");
@@ -167,7 +167,7 @@ int main() {
   check(proc::assume_identity(proc::kAuthIdNone, proc::kAuthIdNone) == 0,
         "restore root identity for pre-released handle scenario");
   int64_t h_early = -1;
-  char cpath_early[512] = {};
+  char cpath_early[sandbox::kMaxSubjectLen] = {};
   check(issue_and_consume_token(pid, kAppB, &h_early, cpath_early, sizeof cpath_early) && h_early > 0,
         "consume token for B before early release");
   check(sandbox::release_extension(h_early) == 0, "release handle before assign_container");
@@ -178,6 +178,50 @@ int main() {
   check(!sandbox::guest_path_denied(kFileA, true), "own container A stays allowed after early release");
   check(sandbox::guest_path_denied(kFileB, false), "early-released handle grants no read on B");
   check(sandbox::guest_path_denied(kFileB, true), "early-released handle grants no write on B");
+
+  // Long subject (>511 bytes) must not be truncated to a 511-byte prefix.
+  check(proc::assume_identity(proc::kAuthIdNone, proc::kAuthIdNone) == 0,
+        "restore root identity for long container subject");
+  char long_dir[sandbox::kMaxSubjectLen] = {};
+  size_t base_len = snprintf(long_dir, sizeof long_dir, "%s/", kAppB);
+  static constexpr size_t kLongLen = 600;
+  memset(long_dir + base_len, 'x', kLongLen - base_len);
+  long_dir[kLongLen] = '\0';
+  char prefix_511[512] = {};
+  memcpy(prefix_511, long_dir, 511);
+  prefix_511[511] = '\0';
+  char sibling_511[512] = {};
+  memcpy(sibling_511, prefix_511, 512);
+  sibling_511[510] = 'y';
+  char long_sibling[sandbox::kMaxSubjectLen] = {};
+  memcpy(long_sibling, long_dir, kLongLen + 1);
+  long_sibling[kLongLen - 1] = 'y';
+
+  int64_t h_long = -1;
+  check(issue_and_consume_container(pid, long_dir, &h_long) && h_long > 0,
+        "issue and consume long (>511 byte) container token");
+  check(proc::self_container(got, sizeof got) && strcmp(got, kAppA) == 0,
+        "long container token keeps own container as A");
+  check(proc::assume_identity(501, 501) == 0, "assume mobile identity for long subject checks");
+  check(!sandbox::guest_path_denied(long_dir, false), "exact long subject read allowed");
+  check(!sandbox::guest_path_denied(long_dir, true), "exact long subject write allowed");
+  check(sandbox::guest_path_denied(prefix_511, false), "511-byte prefix remains denied");
+  check(sandbox::guest_path_denied(sibling_511, false), "511-byte prefix sibling remains denied");
+  check(sandbox::guest_path_denied(long_sibling, false), "long subject sibling remains denied");
+  check(sandbox::release_extension(h_long) == 0, "release long subject extension");
+  check(sandbox::guest_path_denied(long_dir, false), "long subject denied after release");
+
+  // Over-limit subject (>= kMaxSubjectLen) must be rejected instead of granting a prefix.
+  check(proc::assume_identity(proc::kAuthIdNone, proc::kAuthIdNone) == 0,
+        "restore root identity for over-limit subject");
+  char over_dir[sandbox::kMaxSubjectLen + 16] = {};
+  size_t over_base = snprintf(over_dir, sizeof over_dir, "%s/", kAppB);
+  memset(over_dir + over_base, 'z', sandbox::kMaxSubjectLen - over_base);
+  over_dir[sandbox::kMaxSubjectLen] = '\0';
+  char over_tok[sandbox::kMaxTokenLen];
+  check(sandbox::issue_extension("com.apple.sandbox.container", 0, over_dir, 0, pid, over_tok,
+                                 sizeof over_tok) != 0,
+        "over-limit container subject is rejected at issue");
 
   if (failures) {
     printf("%d checks failed\n", failures);
