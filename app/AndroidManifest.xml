@@ -85,6 +85,12 @@
             android:authorities="dev.idroid.panel.logs"
             android:exported="false"
             android:grantUriPermissions="true" />
+        <!-- Pictures and documents copied in iOS, to the app they are pasted into (GuestClipboardSync). -->
+        <provider
+            android:name=".ClipboardProvider"
+            android:authorities="dev.idroid.panel.clipboard"
+            android:exported="false"
+            android:grantUriPermissions="true" />
         <provider
             android:name=".PrivilegeBinderProvider"
             android:authorities="dev.idroid.panel.privilege"

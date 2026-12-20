@@ -1023,7 +1023,10 @@ public final class MainActivity extends Activity {
         View decor = getWindow().peekDecorView();
         if (mic != null) mic.focus(resumed && hasFocus && !isInPictureInPictureMode());
         bluetooth.focus(resumed && hasFocus && !isInPictureInPictureMode());
-        if (hasFocus) GuestClipboard.onPanelFocus(this);
+        if (hasFocus) {
+            GuestClipboard.onPanelFocus(this);
+            GuestClipboardSync.onFocus();
+        }
         inputFocus(hasFocus && resumed && !isInPictureInPictureMode());
         if (hasFocus) {
             if (decor != null) decor.removeCallbacks(releaseKeysIfUnfocused);

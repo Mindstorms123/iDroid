@@ -741,6 +741,7 @@ public final class SettingsActivity extends Activity {
         else if (titleRes == R.string.nav_title) summaryRes = R.string.nav_detail;
         else if (titleRes == R.string.nav_button) summaryRes = R.string.nav_button_detail;
         else if (titleRes == R.string.clip_title) summaryRes = R.string.clip_detail;
+        else if (titleRes == R.string.clip_sync) summaryRes = R.string.clip_sync_detail;
         else if (titleRes == R.string.net_check) summaryRes = R.string.net_check_detail;
         else if (titleRes == R.string.settings_camera) summaryRes = R.string.settings_camera_detail;
         else if (titleRes == R.string.camera_wide) summaryRes = R.string.camera_wide_detail;
@@ -1072,6 +1073,9 @@ public final class SettingsActivity extends Activity {
             if (phone) {
                 indexSetting(R.string.clip_title,
                         "clipboard copy paste sync 剪贴板 复制 粘贴 同步", Page.APPS,
+                        R.drawable.ic_ui_home_apps, green);
+                indexSetting(R.string.clip_sync,
+                        "clipboard copy paste sync shared automatic 剪贴板 复制 粘贴 同步 自动", Page.APPS,
                         R.drawable.ic_ui_home_apps, green);
             }
             indexSetting(R.string.folder_title,
@@ -1603,8 +1607,15 @@ public final class SettingsActivity extends Activity {
                 v -> { Installer.recover(this); InstallHistory.show(this); });
         row(g, getString(R.string.share_install), getString(current == Device.PAD ? R.string.share_detail_pad : R.string.share_detail),
                 v -> Installer.manageHelper(this, current));
-        if (current == Device.PHONE)
+        if (current == Device.PHONE) {
             row(g, getString(R.string.clip_title), getString(R.string.clip_detail), v -> GuestClipboard.menu(this));
+            ui.switchRow(g, getString(R.string.clip_sync), getString(R.string.clip_sync_detail), GuestClipboardSync.enabled(this),
+                    (button, checked) -> {
+                        getSharedPreferences("panel", MODE_PRIVATE).edit()
+                                .putBoolean(GuestClipboardSync.ENABLED, checked).apply();
+                        GuestClipboardSync.apply(this);
+                    });
+        }
         row(g, getString(R.string.folder_title), getString(R.string.folder_detail),
                 v -> AndroidFolder.choose(this, current));
     }
