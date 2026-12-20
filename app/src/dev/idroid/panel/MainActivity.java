@@ -366,7 +366,10 @@ public final class MainActivity extends Activity {
         if (device.ios()) {
             homeReady = new HomeReady(this, panel, new GuestShare(this, device.home(this)), () -> {
                 if (orientationLock != null) orientationLock.onHomeReady();
-                runOnUiThread(bluetooth::reconcile);
+                runOnUiThread(() -> {
+                    bluetooth.reconcile();
+                    if (hasWindowFocus()) GuestClipboardSync.onFocus(this);
+                });
             });
         }
         android.widget.FrameLayout root = new android.widget.FrameLayout(this);
@@ -1025,7 +1028,7 @@ public final class MainActivity extends Activity {
         bluetooth.focus(resumed && hasFocus && !isInPictureInPictureMode());
         if (hasFocus) {
             GuestClipboard.onPanelFocus(this);
-            GuestClipboardSync.onFocus();
+            GuestClipboardSync.onFocus(this);
         }
         inputFocus(hasFocus && resumed && !isInPictureInPictureMode());
         if (hasFocus) {

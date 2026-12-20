@@ -11,6 +11,8 @@
   <key>com.apple.accessibility.physicalinteraction.client</key><true/>
   <!-- Let BluetoothManager turn off the guest when Android cannot share the radio. -->
   <key>com.apple.bluetooth.system</key><true/>
+  <!-- Put text copied in Android into the clipboard, from the background. -->
+  <key>com.apple.Pasteboard.background-access</key><true/>
   <key>platform-application</key><true/>
   <key>com.apple.private.security.no-sandbox</key><true/>
   <key>com.apple.private.security.container-manager</key><true/>

@@ -809,7 +809,6 @@ func pruneLaunchdDocWith(doc map[string]any, watch, appCryptex bool) {
 const installerJobKey = "/System/Library/LaunchDaemons/dev.idroid.installd.plist"
 const dnsJobKey = "/System/Library/LaunchDaemons/dev.idroid.dns.plist"
 const locationJobKey = "/System/Library/LaunchDaemons/dev.idroid.location.plist"
-const clipboardJobKey = "/System/Library/LaunchDaemons/dev.idroid.clipboard.plist"
 const mdnsJobKey = "/System/Library/LaunchDaemons/com.apple.mDNSResponder.plist"
 
 func installerJob() map[string]any {
@@ -834,31 +833,18 @@ func locationJob() map[string]any {
 	}
 }
 
-// clipboardJob runs as mobile, whose clipboard it is.
-func clipboardJob() map[string]any {
-	return map[string]any{
-		"Label":            "dev.idroid.clipboard",
-		"ProgramArguments": []any{"/usr/libexec/idroid-clipboard"},
-		"UserName":         "mobile",
-		"RunAtLoad":        true,
-		"KeepAlive":        true,
-		"ProcessType":      "Background",
-	}
-}
-
-// Bump whenever installerJob, locationJob, clipboardJob, or the DNS job definition changes.
-const ownJobsStampVersion = "own-v2"
+// Bump whenever installerJob, locationJob, or the DNS job definition changes.
+const ownJobsStampVersion = "own-v1"
 
 func ownJobsStamp(root string, st os.FileInfo) string {
 	_, dnsErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-dns"))
 	_, locErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-location"))
-	_, clipErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-clipboard"))
 	var ino uint64
 	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
 		ino = sys.Ino
 	}
-	return fmt.Sprintf("%s dns=%t loc=%t clip=%t size=%d mtime=%d ino=%d\n",
-		ownJobsStampVersion, dnsErr == nil, locErr == nil, clipErr == nil, st.Size(), st.ModTime().UnixNano(), ino)
+	return fmt.Sprintf("%s dns=%t loc=%t size=%d mtime=%d ino=%d\n",
+		ownJobsStampVersion, dnsErr == nil, locErr == nil, st.Size(), st.ModTime().UnixNano(), ino)
 }
 
 // ensureOwnJobs puts iDroid's daemons into /System/Library/xpc/launchd.plist where they are
@@ -951,16 +937,6 @@ func ownJobs(root string, lds map[string]any) bool {
 		lds[locationJobKey] = job
 	} else if os.IsNotExist(err) && lds[locationJobKey] != nil {
 		delete(lds, locationJobKey)
-		changed = true
-	}
-	// The shared clipboard (guest/clipboard/idroid-clipboard.m), the same way.
-	_, err = os.Stat(filepath.Join(root, "usr/libexec/idroid-clipboard"))
-	if err == nil {
-		job := clipboardJob()
-		changed = changed || !reflect.DeepEqual(lds[clipboardJobKey], job)
-		lds[clipboardJobKey] = job
-	} else if os.IsNotExist(err) && lds[clipboardJobKey] != nil {
-		delete(lds, clipboardJobKey)
 		changed = true
 	}
 	return changed

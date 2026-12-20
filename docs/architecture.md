@@ -688,7 +688,7 @@ and malformed names. A standalone guest does not run the system daemons.
 | `guest/dns/` | IPv4 DNS bridge (`idroid-dns`) for libc and `Network.framework` (`scripts/build-dns.sh`) |
 | `guest/installer/` | IPA installer daemon inside iOS (`scripts/build-installer.sh`) |
 | `guest/camera/` | Camera2 capture provider for the D27 guest (`scripts/build-camera.sh`) |
-| `guest/clipboard/` | on-demand plain-text clipboard helper between Android and iOS (`main.m`), and the daemon of **Shared clipboard**, off by default, which passes on each copy made on either side (`idroid-clipboard.m`; the app's side is `GuestClipboardSync`) |
+| `guest/clipboard/` | on-demand plain-text clipboard helper between Android and iOS. Text copied in Android can also go to iOS by itself, off by default: `GuestClipboardSync` hands it to `idroid-installd` |
 | `guest/location/` | location daemon: the host's fixes to `locationd` as a simulated location (`scripts/build-location.sh`) |
 | `guest/maps/` | Maps widget snapshot adapter: MapKit draws in-process so Home Screen widgets are not a black surface (`scripts/build-installer.sh`) |
 | `guest/panel/` | Core Motion plugin that publishes Android sensor samples to iOS (`idroid-sensors.dylib`, `scripts/build-installer.sh`) |

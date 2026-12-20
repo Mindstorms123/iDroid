@@ -19,11 +19,6 @@ xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -O1 -Wall   g
 codesign -f -s - "$O/idroid-pkgclient" 2>/dev/null
 ls -l "$O/idroid-pkgclient"
 
-# The shared clipboard's daemon, which fwprep registers with launchd where it is installed.
-xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -O1 -Wall -fobjc-arc \
-  -framework Foundation -framework UIKit guest/clipboard/idroid-clipboard.m -o "$O/idroid-clipboard"
-codesign -f -s - --entitlements guest/clipboard/entitlements.plist "$O/idroid-clipboard"
-
 # Package the Maps widget adapter with the other files staged in /usr/libexec.
 xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -Os -fobjc-arc -Wall \
   -dynamiclib -install_name /usr/libexec/idroid-map-snapshot.dylib -framework Foundation \

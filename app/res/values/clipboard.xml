@@ -10,6 +10,6 @@
     <string name="clip_long_mac">Text exceeds 65,534 UTF-8 bytes</string>
     <string name="clip_title">Clipboard</string>
     <string name="clip_detail">Transfer plain text through iDroid Assistant</string>
-    <string name="clip_sync">Shared clipboard</string>
-    <string name="clip_sync_detail">Copy in Android or iOS and paste in the other: text, links, images and PDFs. While this is on, iDroid reads what you copy on both sides</string>
+    <string name="clip_sync">Copy text to iOS automatically</string>
+    <string name="clip_sync_detail">Text you copy in Android is in iOS’s clipboard when you return to iDroid. iDroid reads Android’s clipboard for this, except what is marked as sensitive</string>
 </resources>

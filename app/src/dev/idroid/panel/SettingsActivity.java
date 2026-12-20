@@ -1075,7 +1075,7 @@ public final class SettingsActivity extends Activity {
                         "clipboard copy paste sync 剪贴板 复制 粘贴 同步", Page.APPS,
                         R.drawable.ic_ui_home_apps, green);
                 indexSetting(R.string.clip_sync,
-                        "clipboard copy paste sync shared automatic 剪贴板 复制 粘贴 同步 自动", Page.APPS,
+                        "clipboard copy paste sync automatic 剪贴板 复制 粘贴 同步 自动", Page.APPS,
                         R.drawable.ic_ui_home_apps, green);
             }
             indexSetting(R.string.folder_title,
@@ -1610,11 +1610,8 @@ public final class SettingsActivity extends Activity {
         if (current == Device.PHONE) {
             row(g, getString(R.string.clip_title), getString(R.string.clip_detail), v -> GuestClipboard.menu(this));
             ui.switchRow(g, getString(R.string.clip_sync), getString(R.string.clip_sync_detail), GuestClipboardSync.enabled(this),
-                    (button, checked) -> {
-                        getSharedPreferences("panel", MODE_PRIVATE).edit()
-                                .putBoolean(GuestClipboardSync.ENABLED, checked).apply();
-                        GuestClipboardSync.apply(this);
-                    });
+                    (button, checked) -> getSharedPreferences("panel", MODE_PRIVATE).edit()
+                            .putBoolean(GuestClipboardSync.ENABLED, checked).apply());
         }
         row(g, getString(R.string.folder_title), getString(R.string.folder_detail),
                 v -> AndroidFolder.choose(this, current));

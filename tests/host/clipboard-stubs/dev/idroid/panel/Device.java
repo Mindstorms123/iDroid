@@ -13,5 +13,5 @@ enum Device {
 
     static Device current(Context c) { return current; }
 
-    File home(Context c) { return c.getCacheDir(); }
+    File home(Context c) { return c.getHome(); }
 }

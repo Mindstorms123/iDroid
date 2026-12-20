@@ -93,7 +93,6 @@ final class Kernel {
     }
 
     private static State boot(Context c, boolean safe) {
-        GuestClipboardSync.apply(c);
         if (!hasFirmware(c)) return State.NO_FIRMWARE;
         if (process != null && process.isAlive()) {
             if (Device.current(c).wifiBridge()) WifiLink.start(c);

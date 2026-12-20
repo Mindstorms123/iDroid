@@ -33,6 +33,9 @@
 //
 // And it keeps iOS's orientation lock in step with Android's auto-rotate (OrientationLockSync.java):
 // it reports the lock to /dev/idroid-orientation-lock and sets it on the app's 'R' and 'r'.
+//
+// And it puts text copied in Android into iOS's clipboard, where the app's switch for it is on
+// (GuestClipboardSync.java): the app leaves the text in kClipboardText and writes a 'T' to .wake.
 #import <CoreFoundation/CoreFoundation.h>
 #import <Foundation/Foundation.h>
 #include <crt_externs.h>
@@ -78,6 +81,12 @@ extern int proc_listpids(uint32_t type, uint32_t typeinfo, void* buffer, int buf
 - (BOOL)showNotificationCenter:(BOOL)show;
 - (BOOL)isOrientationLocked;
 - (void)setOrientationLocked:(BOOL)locked;
+@end
+
+@interface UIPasteboard : NSObject
++ (instancetype)generalPasteboard;
+@property(nonatomic, copy) NSString* string;
+@property(nonatomic, readonly) NSInteger changeCount;
 @end
 
 @interface MCMContainer : NSObject
@@ -146,13 +155,47 @@ static int orientationLockHelper(const char *what) {
   return [server isOrientationLocked] ? 1 : 0;
 }
 
-// Runs the helper: 1 locked, 0 unlocked, -1 no answer (killed after 5 s).
-static int runOrientationHelper(const char *what) {
-  char *argv[] = {(char *)kSelf, (char *)kOrientationHelper, (char *)what, NULL};
+static const char kClipboardHelper[] = "--clipboard";
+static const char kClipboardText[] = "/private/var/mobile/Media/iDroidInbox/.clipboard-text";
+static const char kClipboardTaken[] = "/private/var/mobile/Media/iDroidInbox/.clipboard-taken";
+static const off_t kClipboardLimit = 1 << 20;  // GuestClipboardSync's LIMIT
+
+// The helper for text copied in Android: UIKit, which it needs, lives only as long as it does,
+// and it is mobile by then, whose clipboard it is. Exits 0 when iOS's clipboard has the text.
+static int clipboardHelper(void) {
+  // Taken away first: what Android writes while this is read is a file of its own.
+  if (rename(kClipboardText, kClipboardTaken) != 0) return 0;  // an earlier helper had this text too
+  int fd = open(kClipboardTaken, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+  unlink(kClipboardTaken);
+  if (fd < 0) return 2;
+  struct stat st;
+  NSMutableData *data = nil;
+  if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= kClipboardLimit)
+    data = [NSMutableData dataWithLength:(NSUInteger)st.st_size];
+  for (size_t at = 0; data && at < data.length;) {
+    ssize_t n = read(fd, (char *)data.mutableBytes + at, data.length - at);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) data = nil;
+    else at += (size_t)n;
+  }
+  close(fd);
+  NSString *text = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+  if (!text.length || setgid(501) != 0 || setuid(501) != 0) return 2;
+  setenv("HOME", "/private/var/mobile", 1);
+  dlopen("/System/Library/Frameworks/UIKit.framework/UIKit", RTLD_LAZY);
+  UIPasteboard *board = [NSClassFromString(@"UIPasteboard") generalPasteboard];
+  NSInteger before = board.changeCount;
+  board.string = text;
+  return board && board.changeCount != before ? 0 : 2;
+}
+
+// Runs this program as a helper: its exit code, or -1 (killed after 5 s without an answer).
+static int runHelper(const char *helper, const char *what) {
+  char *argv[] = {(char *)kSelf, (char *)helper, (char *)what, NULL};
   pid_t pid;
   int err = posix_spawn(&pid, kSelf, NULL, NULL, argv, *_NSGetEnviron());
   if (err != 0) {
-    NSLog(@"orientation-lock helper: %s", strerror(err));
+    NSLog(@"%s helper: %s", helper + 2, strerror(err));
     return -1;
   }
   int status = 0;
@@ -163,12 +206,27 @@ static int runOrientationHelper(const char *what) {
     if (waited >= 5000) {
       kill(pid, SIGKILL);
       while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-      NSLog(@"orientation-lock helper: no answer");
+      NSLog(@"%s helper: no answer", helper + 2);
       return -1;
     }
     usleep(20000);
   }
-  return WIFEXITED(status) && WEXITSTATUS(status) <= 1 ? WEXITSTATUS(status) : -1;
+  return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+// 1 locked, 0 unlocked, -1 no answer.
+static int runOrientationHelper(const char *what) {
+  int answer = runHelper(kOrientationHelper, what);
+  return answer <= 1 ? answer : -1;
+}
+
+static void takeClipboard(void) {
+  static dispatch_queue_t q;  // one at a time, in order
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{ q = dispatch_queue_create("dev.idroid.clipboard", DISPATCH_QUEUE_SERIAL); });
+  dispatch_async(q, ^{
+    if (runHelper(kClipboardHelper, NULL) != 0) NSLog(@"clipboard helper: iOS did not take the text");
+  });
 }
 
 static void reportOrientationLock(BOOL locked) {
@@ -1699,6 +1757,9 @@ int main(int argc, char **argv) {
   if (argc == 3 && strcmp(argv[1], kOrientationHelper) == 0) {
     @autoreleasepool { return orientationLockHelper(argv[2]); }
   }
+  if (argc == 2 && strcmp(argv[1], kClipboardHelper) == 0) {
+    @autoreleasepool { return clipboardHelper(); }
+  }
   @autoreleasepool {
     int enabled = 0;
     size_t size = sizeof enabled;
@@ -1711,6 +1772,8 @@ int main(int argc, char **argv) {
     else unlink(kPkgSock);  // a socket left by an earlier boot
     dlopen("/System/Library/PrivateFrameworks/MobileContainerManager.framework/MobileContainerManager", RTLD_NOW);
     [NSFileManager.defaultManager createDirectoryAtPath:kInbox withIntermediateDirectories:YES attributes:nil error:nil];
+    unlink(kClipboardText);  // copied text no helper came to take before iOS ended
+    unlink(kClipboardTaken);
     NSString* wake = [kInbox stringByAppendingPathComponent:@".wake"];
     struct stat st;
     if (lstat(wake.fileSystemRepresentation, &st) != 0 || !S_ISFIFO(st.st_mode)) {
@@ -1734,6 +1797,8 @@ int main(int argc, char **argv) {
             openClipboard([NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace]);
           } else if (buf[i] == 'c') {
             restoreClipboard([NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace]);
+          } else if (buf[i] == 'T') {
+            takeClipboard();
           }
         }
       }

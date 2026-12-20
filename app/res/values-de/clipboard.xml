@@ -10,6 +10,6 @@
     <string name="clip_long_mac">Text überschreitet 65.534 UTF-8-Bytes</string>
     <string name="clip_title">Zwischenablage</string>
     <string name="clip_detail">Überträgt Klartext über iDroid Assistant</string>
-    <string name="clip_sync">Gemeinsame Zwischenablage</string>
-    <string name="clip_sync_detail">In Android oder iOS kopieren und im jeweils anderen einfügen: Text, Links, Bilder und PDFs. Solange dies an ist, liest iDroid mit, was du auf beiden Seiten kopierst</string>
+    <string name="clip_sync">Text automatisch nach iOS kopieren</string>
+    <string name="clip_sync_detail">Text, den du in Android kopierst, ist in der iOS-Zwischenablage, sobald du zu iDroid zurückkehrst. iDroid liest dafür die Android-Zwischenablage, außer als vertraulich Markiertes</string>
 </resources>

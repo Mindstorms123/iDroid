@@ -2,27 +2,31 @@
 
 package dev.idroid.panel;
 
+import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipDescription;
-import android.content.Context;
-import android.os.FileObserver;
 import android.os.PersistableBundle;
+import android.system.ErrnoException;
 import android.system.Os;
+import android.system.OsConstants;
 
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Collections;
+import java.util.Arrays;
 import java.util.Comparator;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Host JVM test for GuestClipboardSync using minimal Android stubs in
  * tests/host/clipboard-stubs/.
  */
 public final class ClipboardSyncTest {
-    private static final String FROM_IOS = "dev.idroid.panel.from-ios";
+    private static final int LIMIT = 1 << 20;
     private static final String SENSITIVE = "android.content.extra.IS_SENSITIVE";
     private static int failures;
 
@@ -42,8 +46,8 @@ public final class ClipboardSyncTest {
         });
     }
 
-    private static ClipData textClip(String text, long timestamp, boolean sensitive) {
-        ClipDescription d = new ClipDescription("android", new String[] {ClipDescription.MIMETYPE_TEXT_PLAIN});
+    private static ClipData clip(String mime, String text, long timestamp, boolean sensitive) {
+        ClipDescription d = new ClipDescription(mime);
         d.timestamp = timestamp;
         if (sensitive) {
             PersistableBundle b = new PersistableBundle();
@@ -53,199 +57,203 @@ public final class ClipboardSyncTest {
         return new ClipData(d, new ClipData.Item(text));
     }
 
-    private static void writeWire(File target, boolean sensitive, String text) throws IOException {
-        byte[] bytes = new ClipWire(sensitive,
-                Collections.singletonList(new ClipWire.Part(0, ClipWire.TEXT, text))).encode();
-        Files.write(target.toPath(), bytes);
+    private static String repeat(char ch, int count) {
+        char[] buf = new char[count];
+        Arrays.fill(buf, ch);
+        return new String(buf);
     }
 
-    private static File replaceDir(File dir, File backup) throws IOException {
-        if (!dir.renameTo(backup)) throw new IOException("rename dir failed: " + dir);
-        if (!dir.mkdirs()) throw new IOException("recreate dir failed: " + dir);
-        return dir;
+    /** Wait until all tasks already submitted to GuestClipboardSync's single-thread executor finished. */
+    private static void flush(File home) throws InterruptedException {
+        Activity barrier = new Activity(home);
+        barrier.prefs.bools.put(GuestClipboardSync.ENABLED, true);
+        barrier.clipboard.focused = false;
+        CountDownLatch done = new CountDownLatch(1);
+        barrier.clipboard.onGetDesc = done::countDown;
+        Device prev = Device.current;
+        Device.current = Device.PHONE;
+        try {
+            GuestClipboardSync.onFocus(barrier);
+            if (!done.await(5, TimeUnit.SECONDS)) throw new AssertionError("worker timed out");
+        } finally {
+            Device.current = prev;
+        }
+    }
+
+    private static void syncSend(Activity a) throws InterruptedException {
+        GuestClipboardSync.onFocus(a);
+        flush(a.getHome());
     }
 
     public static void main(String[] args) throws Exception {
         Path tmp = Files.createTempDirectory("clipboard-sync-test-");
         try {
-            File cache = tmp.resolve("cache").toFile();
-            Context ctx = new Context(cache);
-            File dir = new File(cache, "root/private/var/mobile/Library/Caches/dev.idroid.clipboard");
-            File onFile = new File(dir, "on");
-            File toIos = new File(dir, "to-ios");
-            File dotToIos = new File(dir, ".to-ios");
-            File toAndroid = new File(dir, "to-android");
-            File taken = new File(dir, ".from-ios");
+            File home = tmp.resolve("home").toFile();
+            File inbox = new InstallJobs(home).inbox;
+            if (!inbox.mkdirs()) throw new IOException("mkdirs inbox failed");
+            File textFile = new File(inbox, ".clipboard-text");
+            File partFile = new File(inbox, ".clipboard-text.part");
 
-            // 1) Off by default, non-phone, or no firmware -> nothing created or listened to.
-            check("enabled() false by default", !GuestClipboardSync.enabled(ctx));
-            GuestClipboardSync.apply(ctx);
-            GuestClipboardSync.onFocus();
-            check("default off creates no observer and no dir",
-                    FileObserver.CREATED.isEmpty() && !dir.exists() && ctx.clipboard.addListenerCalls == 0);
+            Activity a = new Activity(home);
+            a.clipboard.primaryClip = clip("text/plain", "hello", 1L, false);
 
-            ctx.prefs.bools.put(GuestClipboardSync.ENABLED, true);
+            // 1) Off by default.
+            check("enabled() false by default", !GuestClipboardSync.enabled(a));
+            syncSend(a);
+            check("default off does not read clipboard",
+                    a.clipboard.getDescCalls == 0 && a.clipboard.getClipCalls == 0 && !textFile.exists());
+
+            a.prefs.bools.put(GuestClipboardSync.ENABLED, true);
+
+            // 2) Phone only.
             Device.current = Device.PAD;
-            GuestClipboardSync.apply(ctx);
-            check("non-phone stays off", FileObserver.CREATED.isEmpty() && !dir.exists());
+            syncSend(a);
+            check("non-phone does not read clipboard",
+                    a.clipboard.getDescCalls == 0 && a.clipboard.getClipCalls == 0 && !textFile.exists());
             Device.current = Device.PHONE;
 
-            Kernel.hasFirmware = false;
-            GuestClipboardSync.apply(ctx);
-            check("missing firmware stays off", FileObserver.CREATED.isEmpty() && !dir.exists());
-            Kernel.hasFirmware = true;
+            // 3) Without focus (getPrimaryClipDescription returns null).
+            Os.reset();
+            a.clipboard.focused = false;
+            syncSend(a);
+            check("unfocused does not call getPrimaryClip or write",
+                    a.clipboard.getClipCalls == 0 && Os.writeCalls == 0 && !textFile.exists());
+            a.clipboard.focused = true;
 
-            // 2) Turn ON -> creates on, one observer, one listener.
-            GuestClipboardSync.apply(ctx);
-            check("on creates directory and 'on' file", dir.isDirectory() && onFile.isFile());
-            check("on creates one observer with MOVED_TO|DELETE_SELF|MOVE_SELF",
-                    FileObserver.CREATED.size() == 1
-                            && FileObserver.CREATED.get(0).watching
-                            && (FileObserver.CREATED.get(0).mask & FileObserver.MOVED_TO) != 0
-                            && (FileObserver.CREATED.get(0).mask & FileObserver.DELETE_SELF) != 0
-                            && (FileObserver.CREATED.get(0).mask & FileObserver.MOVE_SELF) != 0);
-            FileObserver o1 = FileObserver.CREATED.get(0);
-            check("clipboard listener registered once on start",
-                    ctx.clipboard.addListenerCalls == 1 && ctx.clipboard.listeners.size() == 1);
+            // 4) Non-text MIME ignored.
+            Os.reset();
+            a.clipboard.primaryClip = clip("image/png", "ignored", 2L, false);
+            syncSend(a);
+            check("non-text MIME ignored",
+                    a.clipboard.getClipCalls == 0 && Os.writeCalls == 0 && !textFile.exists());
 
-            // Repeated apply() without dir change keeps same observer and same single listener.
-            GuestClipboardSync.apply(ctx);
-            check("repeated apply keeps single observer and listener",
-                    FileObserver.CREATED.size() == 1 && o1.watching && o1.stops == 0
-                            && ctx.clipboard.addListenerCalls == 1);
+            // 5) Sensitive clip is NEVER read (getPrimaryClip not called).
+            Os.reset();
+            a.clipboard.primaryClip = clip("text/plain", "secret", 3L, true);
+            syncSend(a);
+            check("sensitive clip never calls getPrimaryClip or writes",
+                    a.clipboard.getClipCalls == 0 && Os.writeCalls == 0 && !textFile.exists());
 
-            // 3) Android -> iOS text, wake FIFO, unchanged timestamp not re-read.
-            Os.wakeExists = true;
-            Os.writeCalls = 0;
-            ctx.clipboard.primaryClip = textClip("Grüße from Android 🎉", 100L, false);
-            GuestClipboardSync.onFocus();
-            check("Android->iOS writes to-ios and wakes FIFO", toIos.isFile() && Os.writeCalls == 1);
-            ClipWire fromAnd = ClipWire.decode(Files.readAllBytes(toIos.toPath()));
-            check("Android->iOS payload exact and not sensitive",
-                    !fromAnd.sensitive && fromAnd.parts.size() == 1
-                            && "Grüße from Android 🎉".equals(fromAnd.parts.get(0).text()));
-            int getsBefore = ctx.clipboard.getCalls;
-            GuestClipboardSync.onFocus();
-            check("unchanged timestamp does not re-read clipboard", ctx.clipboard.getCalls == getsBefore);
-            toIos.delete();
+            // 6) iOS not running (ENOENT / ENXIO): clip not read, sent not set, sent later.
+            for (int errno : new int[] {OsConstants.ENOENT, OsConstants.ENXIO}) {
+                Os.reset();
+                Os.openErrno = errno;
+                a.clipboard.primaryClip = clip("text/plain", "deferred", 4L, false);
+                syncSend(a);
+                check("errno " + errno + " does not read clip or write",
+                        a.clipboard.getClipCalls == 0 && Os.writeCalls == 0 && !textFile.exists());
+            }
+            Os.reset();
+            a.clipboard.primaryClip = clip("text/plain", "deferred", 4L, false);
+            syncSend(a);
+            check("deferred clip sent once iOS is running",
+                    textFile.isFile() && Os.writeCalls == 1 && Os.closeCalls == 1
+                            && (Os.lastOpenFlags & OsConstants.O_NOFOLLOW) != 0
+                            && "deferred".equals(new String(Files.readAllBytes(textFile.toPath()), StandardCharsets.UTF_8)));
 
-            // 4) Android -> iOS sensitive flag preserved.
-            ctx.clipboard.primaryClip = textClip("top-secret", 200L, true);
-            ctx.clipboard.fireChanged();
-            ClipWire sensWire = ClipWire.decode(Files.readAllBytes(toIos.toPath()));
-            check("Android->iOS preserves sensitive flag",
-                    sensWire.sensitive && "top-secret".equals(sensWire.parts.get(0).text()));
-            toIos.delete();
+            // 7) Same timestamp is not re-read.
+            int clipsBefore = a.clipboard.getClipCalls;
+            Os.reset();
+            textFile.delete();
+            syncSend(a);
+            check("same timestamp is not re-read",
+                    a.clipboard.getClipCalls == clipsBefore && Os.writeCalls == 0 && !textFile.exists());
 
-            // 5) iOS -> Android text, FROM_IOS does not echo back, sensitive preserved.
-            ctx.clipboard.notifyOnSet = true;
-            writeWire(toAndroid, true, "from-iOS-secret");
-            o1.onEvent(FileObserver.MOVED_TO, "to-android");
-            ClipData got = ctx.clipboard.primaryClip;
-            check("iOS->Android sets clip with FROM_IOS and SENSITIVE extras",
-                    got != null && "from-iOS-secret".equals(got.getItemAt(0).getText().toString())
-                            && got.getDescription().getExtras() != null
-                            && got.getDescription().getExtras().getBoolean(FROM_IOS)
-                            && got.getDescription().getExtras().getBoolean(SENSITIVE)
-                            && !toAndroid.exists() && !taken.exists());
-            check("FROM_IOS clip does not echo back to iOS on listener", !toIos.exists());
-            GuestClipboardSync.onFocus();
-            check("FROM_IOS clip does not echo back to iOS on focus", !toIos.exists());
-            ctx.clipboard.notifyOnSet = false;
+            // 8) .wake not a FIFO: clip not read, nothing written, fd closed.
+            Os.reset();
+            Os.wakeMode = OsConstants.S_IFREG;
+            a.clipboard.primaryClip = clip("text/plain", "not-fifo", 5L, false);
+            int clipsBeforeFifo = a.clipboard.getClipCalls;
+            syncSend(a);
+            check("non-FIFO .wake skips read and closes fd",
+                    a.clipboard.getClipCalls == clipsBeforeFifo && Os.writeCalls == 0
+                            && Os.closeCalls == 1 && !textFile.exists());
 
-            // 6) setPrimaryClip throws RuntimeException -> no crash, .from-ios removed.
-            ctx.clipboard.setPrimaryClipError = new IllegalStateException("background denied");
-            writeWire(toAndroid, false, "boom");
-            o1.onEvent(FileObserver.MOVED_TO, "to-android");
-            check("setPrimaryClip RuntimeException caught and temp removed",
-                    !toAndroid.exists() && !taken.exists());
-            ctx.clipboard.setPrimaryClipError = null;
+            // 9) Umlauts / Emoji + file is fully in place before 'T' is written.
+            Os.reset();
+            String unicode = "ÄÖÜäöüß — Grüße! 🎉🚀👨‍👩‍👧‍👦";
+            byte[] unicodeBytes = unicode.getBytes(StandardCharsets.UTF_8);
+            AtomicBoolean readyBeforeWake = new AtomicBoolean(false);
+            Os.onWrite = () -> {
+                try {
+                    readyBeforeWake.set(textFile.isFile() && !partFile.exists()
+                            && Arrays.equals(unicodeBytes, Files.readAllBytes(textFile.toPath())));
+                } catch (IOException ignored) {}
+            };
+            a.clipboard.primaryClip = clip("text/html", unicode, 6L, false);
+            syncSend(a);
+            check("text/html with umlauts/emoji written completely before 'T'",
+                    readyBeforeWake.get() && Os.writeCalls == 1
+                            && Arrays.equals(new byte[] {'T'}, Os.lastWakeBytes));
 
-            // 7) Symlink at .to-ios must not write outside dir.
-            File outToIos = tmp.resolve("outside-to-ios").toFile();
-            Files.write(outToIos.toPath(), "keep-ios".getBytes(StandardCharsets.UTF_8));
-            Files.createSymbolicLink(dotToIos.toPath(), outToIos.toPath());
-            ctx.clipboard.primaryClip = textClip("should-not-escape", 300L, false);
-            GuestClipboardSync.onFocus();
-            check("symlink at .to-ios does not overwrite outside file",
-                    "keep-ios".equals(new String(Files.readAllBytes(outToIos.toPath()), StandardCharsets.UTF_8))
-                            && !toIos.exists());
-            dotToIos.delete();
+            // 10) Exact 1 MiB succeeds.
+            Os.reset();
+            String exact = repeat('a', LIMIT);
+            a.clipboard.primaryClip = clip("text/plain", exact, 7L, false);
+            syncSend(a);
+            check("exact 1 MiB text sent",
+                    textFile.isFile() && textFile.length() == LIMIT && Os.writeCalls == 1);
 
-            // 8) Symlink at to-android must not be read from outside dir.
-            File outToAnd = tmp.resolve("outside-to-android").toFile();
-            writeWire(outToAnd, false, "outside-secret");
-            Files.createSymbolicLink(toAndroid.toPath(), outToAnd.toPath());
-            int setsBefore = ctx.clipboard.setCalls;
-            o1.onEvent(FileObserver.MOVED_TO, "to-android");
-            check("symlink at to-android is not read or applied",
-                    ctx.clipboard.setCalls == setsBefore && outToAnd.isFile());
-            toAndroid.delete();
+            // 11) 1 MiB + 1 byte does NOT write or wake.
+            Os.reset();
+            textFile.delete();
+            a.clipboard.primaryClip = clip("text/plain", exact + "b", 8L, false);
+            syncSend(a);
+            check("1 MiB + 1 byte not written or woken",
+                    !textFile.exists() && Os.writeCalls == 0 && Os.closeCalls == 1);
 
-            // 9) New dir WITH DELETE_SELF -> old stopped, new watches, listener still registered only once.
-            o1.onEvent(FileObserver.DELETE_SELF, null);
-            check("DELETE_SELF stops old observer", !o1.watching && o1.stops == 1);
-            replaceDir(dir, new File(cache, "old-clip-1"));
-            GuestClipboardSync.apply(ctx);
-            check("apply after DELETE_SELF creates second observer with single listener",
-                    FileObserver.CREATED.size() == 2 && FileObserver.CREATED.get(1).watching
-                            && ctx.clipboard.addListenerCalls == 1 && ctx.clipboard.listeners.size() == 1);
-            FileObserver o2 = FileObserver.CREATED.get(1);
+            // 12) Empty text does NOT write or wake.
+            Os.reset();
+            a.clipboard.primaryClip = clip("text/plain", "", 9L, false);
+            syncSend(a);
+            check("empty text not written or woken",
+                    !textFile.exists() && Os.writeCalls == 0 && Os.closeCalls == 1);
 
-            // 10) New dir WITHOUT DELETE_SELF (fileKey changed) -> old stopped, new watches, seen reset.
-            replaceDir(dir, new File(cache, "old-clip-2"));
-            ctx.clipboard.primaryClip = textClip("after-reinstall", 300L, false);
-            GuestClipboardSync.apply(ctx);
-            check("apply detects replaced dir without DELETE_SELF and stops o2",
-                    FileObserver.CREATED.size() == 3 && !o2.watching && o2.stops == 1
-                            && FileObserver.CREATED.get(2).watching
-                            && ctx.clipboard.addListenerCalls == 1);
-            FileObserver o3 = FileObserver.CREATED.get(2);
-            check("replaced dir resets seen and sends clip to new iOS",
-                    toIos.isFile() && "after-reinstall".equals(
-                            ClipWire.decode(Files.readAllBytes(toIos.toPath())).parts.get(0).text()));
-            toIos.delete();
+            // 13) Symlink at .clipboard-text.part must not overwrite outside file; sent not set.
+            File outPart = tmp.resolve("outside-part").toFile();
+            Files.write(outPart.toPath(), "keep-part".getBytes(StandardCharsets.UTF_8));
+            partFile.delete();
+            Files.createSymbolicLink(partFile.toPath(), outPart.toPath());
+            Os.reset();
+            a.clipboard.primaryClip = clip("text/plain", "escape-part", 10L, false);
+            syncSend(a);
+            check("symlink at .clipboard-text.part does not overwrite outside file",
+                    "keep-part".equals(new String(Files.readAllBytes(outPart.toPath()), StandardCharsets.UTF_8))
+                            && !textFile.exists() && Os.writeCalls == 0 && Os.closeCalls == 1);
+            partFile.delete();
+            // Since sent was not updated, the same timestamp 10L succeeds now.
+            Os.reset();
+            syncSend(a);
+            check("after symlink failure, same timestamp is retried and sent",
+                    textFile.isFile() && Os.writeCalls == 1
+                            && "escape-part".equals(new String(Files.readAllBytes(textFile.toPath()), StandardCharsets.UTF_8)));
 
-            // 11) Late DELETE_SELF / MOVE_SELF from old observers do not stop o3.
-            o1.onEvent(FileObserver.DELETE_SELF, null);
-            o2.onEvent(FileObserver.DELETE_SELF, null);
-            o2.onEvent(FileObserver.MOVE_SELF, null);
-            check("late events from old observers leave active observer watching",
-                    o3.watching && o3.stops == 0);
+            // 14) Symlink at .clipboard-text is replaced safely without overwriting outside file.
+            File outText = tmp.resolve("outside-text").toFile();
+            Files.write(outText.toPath(), "keep-text".getBytes(StandardCharsets.UTF_8));
+            textFile.delete();
+            Files.createSymbolicLink(textFile.toPath(), outText.toPath());
+            Os.reset();
+            a.clipboard.primaryClip = clip("text/plain", "escape-text", 11L, false);
+            syncSend(a);
+            check("symlink at .clipboard-text does not overwrite outside file",
+                    "keep-text".equals(new String(Files.readAllBytes(outText.toPath()), StandardCharsets.UTF_8))
+                            && !Files.isSymbolicLink(textFile.toPath())
+                            && "escape-text".equals(new String(Files.readAllBytes(textFile.toPath()), StandardCharsets.UTF_8))
+                            && Os.writeCalls == 1);
 
-            // 12) MOVE_SELF stops active observer; next apply creates o4.
-            o3.onEvent(FileObserver.MOVE_SELF, null);
-            check("MOVE_SELF stops active observer", !o3.watching && o3.stops == 1);
-            GuestClipboardSync.apply(ctx);
-            check("apply after MOVE_SELF creates new observer with single listener",
-                    FileObserver.CREATED.size() == 4 && FileObserver.CREATED.get(3).watching
-                            && ctx.clipboard.addListenerCalls == 1);
-            FileObserver o4 = FileObserver.CREATED.get(3);
-
-            // 13) Turn OFF -> listener removed, observer stopped, control/transfer files deleted.
-            writeWire(toIos, false, "leftover");
-            writeWire(dotToIos, false, "leftover");
-            writeWire(toAndroid, false, "leftover");
-            writeWire(taken, false, "leftover");
-            ctx.prefs.bools.put(GuestClipboardSync.ENABLED, false);
-            GuestClipboardSync.apply(ctx);
-            check("off removes listener, stops observer, deletes files",
-                    ctx.clipboard.listeners.isEmpty() && !o4.watching
-                            && !onFile.exists() && !toIos.exists() && !dotToIos.exists()
-                            && !toAndroid.exists() && !taken.exists());
-            int getsOff = ctx.clipboard.getCalls;
-            GuestClipboardSync.onFocus();
-            check("onFocus while off does not touch clipboard", ctx.clipboard.getCalls == getsOff);
-
-            // 14) Symlink at 'on' must not overwrite outside file when turning ON again.
-            File outOn = tmp.resolve("outside-on").toFile();
-            Files.write(outOn.toPath(), "keep-on".getBytes(StandardCharsets.UTF_8));
-            Files.createSymbolicLink(onFile.toPath(), outOn.toPath());
-            ctx.prefs.bools.put(GuestClipboardSync.ENABLED, true);
-            GuestClipboardSync.apply(ctx);
-            check("symlink at 'on' does not overwrite outside file and starts no observer",
-                    "keep-on".equals(new String(Files.readAllBytes(outOn.toPath()), StandardCharsets.UTF_8))
-                            && FileObserver.CREATED.size() == 4);
+            // 15) Write error on wake: no crash, fd closed, sent not set, retried next focus.
+            Os.reset();
+            Os.writeError = new ErrnoException("write", OsConstants.EIO);
+            a.clipboard.primaryClip = clip("text/plain", "retry-me", 12L, false);
+            syncSend(a);
+            check("wake write error does not crash and closes fd",
+                    Os.writeCalls == 1 && Os.closeCalls == 1);
+            Os.reset();
+            syncSend(a);
+            check("after wake write error, same timestamp is retried",
+                    Os.writeCalls == 1 && Os.closeCalls == 1
+                            && "retry-me".equals(new String(Files.readAllBytes(textFile.toPath()), StandardCharsets.UTF_8)));
 
             if (failures > 0) {
                 System.err.println(failures + " checks failed");
@@ -255,5 +263,6 @@ public final class ClipboardSyncTest {
         } finally {
             deleteRec(tmp);
         }
+        System.exit(0);
     }
 }
