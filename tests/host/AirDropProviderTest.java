@@ -99,6 +99,37 @@ public final class AirDropProviderTest {
     private static void testIntentAndLimits(Path tmp, AirDropProvider provider) throws Exception {
         File store = tmp.resolve("intent-store").toFile();
 
+        // Short text stays byte-for-byte intact (no trim of leading/trailing spaces or newlines).
+        File wsShare = makeShare(store, "whitespace-text");
+        String wsStr = "  line1\nline2\n  \n";
+        Files.write(new File(wsShare, ".text").toPath(), wsStr.getBytes(StandardCharsets.UTF_8));
+        Intent wsIntent = GuestAirDrop.intent(wsShare);
+        check("short text preserves leading/trailing whitespace and newlines",
+                wsStr.equals(wsIntent.getStringExtra(Intent.EXTRA_TEXT))
+                        && wsIntent.getStream() == null);
+
+        // Multiple texts joined with a single '\n' (AirDrop.c addText format): 65536 stays EXTRA_TEXT, 65537 -> file.
+        File joinFit = makeShare(store, "join-fit");
+        String joinFitStr = repeat("a", GuestAirDrop.MAX_TEXT - 2) + "\nb";
+        byte[] joinFitBytes = joinFitStr.getBytes(StandardCharsets.UTF_8);
+        check("joined text fit is exactly 65536 bytes", joinFitBytes.length == GuestAirDrop.MAX_TEXT);
+        Files.write(new File(joinFit, ".text").toPath(), joinFitBytes);
+        Intent joinFitIntent = GuestAirDrop.intent(joinFit);
+        check("joined 65536-byte text stays EXTRA_TEXT verbatim",
+                joinFitStr.equals(joinFitIntent.getStringExtra(Intent.EXTRA_TEXT))
+                        && joinFitIntent.getStream() == null);
+
+        File joinOver = makeShare(store, "join-over");
+        String joinOverStr = repeat("a", GuestAirDrop.MAX_TEXT - 1) + "\nb";
+        byte[] joinOverBytes = joinOverStr.getBytes(StandardCharsets.UTF_8);
+        check("joined text over is exactly 65537 bytes", joinOverBytes.length == GuestAirDrop.MAX_TEXT + 1);
+        Files.write(new File(joinOver, ".text").toPath(), joinOverBytes);
+        Intent joinOverIntent = GuestAirDrop.intent(joinOver);
+        check("joined 65537-byte text becomes Text.txt verbatim",
+                joinOverIntent.getStringExtra(Intent.EXTRA_TEXT) == null
+                        && joinOverIntent.getStream() != null
+                        && Arrays.equals(joinOverBytes, Files.readAllBytes(new File(joinOver, "Text.txt").toPath())));
+
         // Text of exactly MAX_TEXT ASCII bytes stays EXTRA_TEXT.
         File exact = makeShare(store, "exact-ascii");
         String exactStr = repeat("a", GuestAirDrop.MAX_TEXT);
@@ -237,7 +268,7 @@ public final class AirDropProviderTest {
                 FileObserver.CREATED.size() == 1 && o1.watching && o1.stops == 0);
 
         // 1) Success -> Quick Share intent opened -> .opened, cache kept.
-        Activity panel = new Activity();
+        MainActivity panel = new MainActivity();
         MainActivity.current = panel;
         File s1 = makeShare(airDir, "send-ok");
         Files.write(new File(s1, "a.jpg").toPath(), new byte[] {9, 8});
@@ -259,8 +290,20 @@ public final class AirDropProviderTest {
                 new File(airDir, "send-nowin.failed").isFile()
                         && !new File(store, "send-nowin").exists());
 
+        // 2b) Window not in foreground (onScreen() == false) -> .failed, nothing opened, cache cleaned.
+        MainActivity bg = new MainActivity();
+        bg.onScreen = false;
+        MainActivity.current = bg;
+        File s2b = makeShare(airDir, "send-bg");
+        Files.write(new File(s2b, "a.jpg").toPath(), new byte[] {1});
+        o1.onEvent(FileObserver.MOVED_TO, "send-bg");
+        check("off-screen window writes .failed, opens nothing, deletes cache",
+                new File(airDir, "send-bg.failed").isFile()
+                        && bg.started.isEmpty()
+                        && !new File(store, "send-bg").exists());
+
         // 3) Finishing window -> .failed, nothing opened, cache cleaned.
-        Activity finishing = new Activity();
+        MainActivity finishing = new MainActivity();
         finishing.finishing = true;
         MainActivity.current = finishing;
         File s3 = makeShare(airDir, "send-fin");
@@ -272,7 +315,7 @@ public final class AirDropProviderTest {
                         && !new File(store, "send-fin").exists());
 
         // 4) Destroyed window -> .failed, nothing opened, cache cleaned.
-        Activity destroyed = new Activity();
+        MainActivity destroyed = new MainActivity();
         destroyed.destroyed = true;
         MainActivity.current = destroyed;
         File s4 = makeShare(airDir, "send-dest");
@@ -284,7 +327,7 @@ public final class AirDropProviderTest {
                         && !new File(store, "send-dest").exists());
 
         // 5) Arbitrary RuntimeException on Quick Share -> chooser fallback fails -> .failed, no crash.
-        Activity boom = new Activity();
+        MainActivity boom = new MainActivity();
         boom.quickShareError = new IllegalStateException("boom");
         boom.chooserError = new IllegalStateException("chooser boom");
         MainActivity.current = boom;
@@ -297,7 +340,7 @@ public final class AirDropProviderTest {
                         && !new File(store, "send-boom").exists());
 
         // 6) Without Quick Share (ActivityNotFoundException) -> Android chooser opens -> .opened.
-        Activity noQs = new Activity();
+        MainActivity noQs = new MainActivity();
         noQs.quickShareError = new ActivityNotFoundException();
         MainActivity.current = noQs;
         File s6 = makeShare(airDir, "send-chooser");
@@ -309,7 +352,7 @@ public final class AirDropProviderTest {
                         && noQs.started.get(0).isChooser());
 
         // 7) Chooser fails too -> .failed, cache cleaned.
-        Activity noQsFail = new Activity();
+        MainActivity noQsFail = new MainActivity();
         noQsFail.quickShareError = new SecurityException("denied");
         noQsFail.chooserError = new ActivityNotFoundException();
         MainActivity.current = noQsFail;
@@ -322,7 +365,7 @@ public final class AirDropProviderTest {
                         && !new File(store, "send-chooser-fail").exists());
 
         // 8) Invalid share via start() (empty) -> .failed, nothing opened, cache cleaned.
-        Activity badPanel = new Activity();
+        MainActivity badPanel = new MainActivity();
         MainActivity.current = badPanel;
         makeShare(airDir, "send-empty");
         o1.onEvent(FileObserver.MOVED_TO, "send-empty");
@@ -346,7 +389,7 @@ public final class AirDropProviderTest {
         File movedOld2 = new File(cache, "old-dir-2");
         if (!airDir.renameTo(movedOld2)) throw new IOException("rename old dir 2 failed");
         if (!airDir.mkdirs()) throw new IOException("recreate dir 2 failed");
-        Activity rewatchPanel = new Activity();
+        MainActivity rewatchPanel = new MainActivity();
         MainActivity.current = rewatchPanel;
         File waiting = makeShare(airDir, "send-waiting");
         Files.write(new File(waiting, "w.jpg").toPath(), new byte[] {4, 5});

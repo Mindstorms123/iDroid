@@ -4,7 +4,11 @@ package dev.idroid.panel;
 
 import android.app.Activity;
 
-final class MainActivity {
-    static Activity current;
-    static Activity shown() { return current; }
+final class MainActivity extends Activity {
+    static MainActivity current;
+    boolean onScreen = true;
+
+    static MainActivity shown() { return current; }
+
+    boolean onScreen() { return onScreen; }
 }

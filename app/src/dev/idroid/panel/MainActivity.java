@@ -209,6 +209,11 @@ public final class MainActivity extends Activity {
         return visible == null ? null : visible.get();
     }
 
+    /** Whether it is the screen in use now, from where Android lets it open another. */
+    boolean onScreen() {
+        return resumed;
+    }
+
     /** Closes this task when Settings shuts down all instances. */
     static void closeTask() {
         MainActivity a = visible == null ? null : visible.get();

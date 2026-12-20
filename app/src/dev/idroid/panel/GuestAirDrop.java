@@ -2,7 +2,6 @@
 
 package dev.idroid.panel;
 
-import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Context;
@@ -117,7 +116,7 @@ final class GuestAirDrop {
         File[] old = store.listFiles();
         if (old != null) for (File f : old)
             if (System.currentTimeMillis() - f.lastModified() > KEEP_MS) FirmwareInstall.deleteTree(f);
-        Activity panel = MainActivity.shown();
+        MainActivity panel = MainActivity.shown();
         if (panel == null || !store.isDirectory() && !store.mkdirs() || !from.renameTo(share)) {
             Log.w(TAG, "cannot take what AirDrop shares");
             answer(share, false);
@@ -166,7 +165,7 @@ final class GuestAirDrop {
         }
         Intent intent = new Intent(uris.size() > 1 ? Intent.ACTION_SEND_MULTIPLE : Intent.ACTION_SEND);
         if (text.isFile())
-            intent.putExtra(Intent.EXTRA_TEXT, new String(Files.readAllBytes(text.toPath()), StandardCharsets.UTF_8).trim());
+            intent.putExtra(Intent.EXTRA_TEXT, new String(Files.readAllBytes(text.toPath()), StandardCharsets.UTF_8));
         if (uris.isEmpty()) {
             if (!text.isFile()) throw new IOException("nothing to send");
             return intent.setType("text/plain");
@@ -187,8 +186,9 @@ final class GuestAirDrop {
     }
 
     /** Whether Android opened something to send it with. */
-    private static boolean open(Activity panel, Intent intent) {
-        if (panel.isFinishing() || panel.isDestroyed()) return false;
+    private static boolean open(MainActivity panel, Intent intent) {
+        // Android drops what an app opens from behind, and startActivity does not say so.
+        if (!panel.onScreen() || panel.isFinishing() || panel.isDestroyed()) return false;
         try {
             try {
                 panel.startActivity(new Intent(intent).setPackage(QUICK_SHARE));

@@ -99,15 +99,15 @@ static id block(void (*f)(void*, id), void* context) {
 struct Share {
   id nav, browser, label;
   char part[256], done[256];
-  int files;       // under gLock until the last item has arrived
-  bool cancelled;  // set under gLock: the next tap came
+  pthread_mutex_t staging;  // one item at a time into part; never taken on the main queue
+  int files;                // under staging until the last item has arrived
+  _Atomic bool cancelled;   // the next tap came
   int refs, pending;  // on the main queue, like the rest
   bool failed;        // an item gave nothing
   bool collected, sent;
   int tries;
 };
 static struct Share* gShare;
-static pthread_mutex_t gLock = PTHREAD_MUTEX_INITIALIZER;
 
 static void finish(struct Share* s);
 
@@ -116,6 +116,7 @@ static void drop(struct Share* s) {
   release(s->label);
   release(s->browser);
   release(s->nav);
+  pthread_mutex_destroy(&s->staging);
   free(s);
 }
 
@@ -144,7 +145,7 @@ static bool addText(struct Share* s, id text) {
   const off_t size = lstat(path, &before) == 0 ? before.st_size : 0;
   FILE* f = fopen(path, "a");
   if (!f) return false;
-  bool written = fprintf(f, "%s\n", t) >= 0;
+  bool written = fprintf(f, "%s%s", size ? "\n" : "", t) >= 0;  // nothing added to a single text
   if (fclose(f)) written = false;
   if (!written) truncate(path, size);
   s->files += written;
@@ -204,11 +205,11 @@ static void asked(void* context) {
 // On a queue of the provider's. A file it made is gone when this returns.
 static void arrived(void* context, id object) {
   struct Item* it = context;
-  pthread_mutex_lock(&gLock);
+  pthread_mutex_lock(&it->share->staging);
   if (it->share->cancelled) object = NULL;
   if (is(object, "NSURL")) it->got = it->way == kFile ? addFile(it->share, object) : addURL(it->share, object);
   else if (object) it->got = addText(it->share, object);
-  pthread_mutex_unlock(&gLock);
+  pthread_mutex_unlock(&it->share->staging);
   dispatch_async_f(dispatch_get_main_queue(), it, fn(asked));
 }
 
@@ -371,13 +372,12 @@ static void appeared(id self, SEL _cmd, bool animated) {
   static int number;
   struct Share* s = gShare = calloc(1, sizeof *s);
   if (last) {
-    pthread_mutex_lock(&gLock);
-    last->cancelled = true;
-    pthread_mutex_unlock(&gLock);
+    last->cancelled = true;  // a copy under way ends by itself, behind this
     finish(last);
     drop(last);
   }
   s->refs = 1;
+  pthread_mutex_init(&s->staging, NULL);
   s->nav = msg(self, "retain");
   cover(s);
   mkdir(DIR, 0700);
