@@ -43,6 +43,7 @@ final class Kernel {
     private static volatile File lastMacPanelFile;
     private static Process process;  // the first ikernel process (launchd), if this app process started it
     private static VideoDecoderLink video;  // owned by this boot, not by an Activity
+    private static boolean restartingForGpu;  // the next boot replaces one that lost its GPU, guarded by Kernel.class
     private static boolean shuttingDown;  // terminal for this app process, guarded by Kernel.class
     private static volatile int generation;  // one more for each boot, to tell a watcher its boot is gone
     private static final Object bootLock = new Object();  // a boot beginning and a watcher reporting do not cross
@@ -113,6 +114,8 @@ final class Kernel {
     }
 
     private static State boot(Context c, boolean safe) {
+        final boolean restartedForGpu = restartingForGpu;
+        restartingForGpu = false;  // of this call alone, also where it starts nothing
         if (!hasFirmware(c)) return State.NO_FIRMWARE;
         if (process != null && process.isAlive()) {
             if (Device.current(c).wifiBridge()) WifiLink.start(c);
@@ -342,6 +345,8 @@ final class Kernel {
         }
         try {
             LogShare.beforeBoot(home);
+            File gpuLog = new File(home, "gpu-host.log");
+            long gpuLogStart = gpuLog.length();  // what drivers tried before this one said is not this boot's
             process = new ProcessBuilder(cmd)
                     .directory(home)
                     .redirectErrorStream(true)
@@ -366,6 +371,9 @@ final class Kernel {
                 WifiLink.poke();
             }
             watchEnd(c.getApplicationContext(), process, ended, thisBoot);
+            // Only services on the GPU: the screen is drawn on the CPU and outlives the device.
+            if (!gpu.isEmpty() && !gpu.contains("--gpu-only"))
+                watchGpu(c.getApplicationContext(), process, new GpuLoss(gpuLog, gpuLogStart), thisBoot, restartedForGpu);
             return State.RUNNING;
         } catch (IOException e) {
             closeVideo();
@@ -841,6 +849,62 @@ final class Kernel {
         if (listener != null) listener.onEnd(restart);
         else if (restart) boot(app);
         return -1;
+    }
+
+    /** Shown instead of a restart when a restarted system soon loses its GPU again (MainActivity). */
+    static volatile Runnable onGpuLost;
+
+    /**
+     * The GPU's device lost under a running boot (GpuLoss): watched here, for as long as the boot
+     * runs and whether or not an activity is there to see it.
+     */
+    private static void watchGpu(Context app, Process child, GpuLoss loss, int boot, boolean restarted) {
+        final long began = android.os.SystemClock.elapsedRealtime();
+        Thread t = new Thread(() -> {
+            while (boot == generation && child.isAlive()) {
+                if (loss.seen()) {
+                    gpuLost(app, child, boot,
+                            GpuLoss.restarts(restarted, android.os.SystemClock.elapsedRealtime() - began));
+                    return;
+                }
+                android.os.SystemClock.sleep(2000);
+            }
+        }, "gpu-loss");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Ends a boot whose GPU is gone, if it is still the latest, and starts it again or says why not. */
+    private static synchronized void gpuLost(Context app, Process child, int boot, boolean restart) {
+        if (process != child || shuttingDown) return;
+        synchronized (bootLock) {
+            if (boot != generation) return;
+            ++generation;  // the end that follows is intended: no watcher reports it as a failure
+        }
+        Log.e(TAG, "the GPU's device was lost: " + (restart ? "restarting" : "not restarting again"));
+        File home = home(app);
+        shutdown();
+        // The next boot clears the host's log. This one says what the driver reported.
+        try {
+            java.nio.file.Files.copy(new File(home, "gpu-host.log").toPath(), new File(home, "gpu-host.lost.log").toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException e) {
+            Log.w(TAG, "cannot keep the GPU host's log", e);
+        }
+        if (!restart) {
+            Runnable lost = onGpuLost;
+            if (lost != null) lost.run();
+            return;
+        }
+        restartingForGpu = true;
+        CharSequence said = Device.current(app).words(AppLanguage.wrap(app).getString(R.string.gpu_lost_restart));
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(
+                () -> android.widget.Toast.makeText(app, said, android.widget.Toast.LENGTH_LONG).show());
+        EndListener listener = onEnd;
+        if (listener != null) listener.onEnd(true);
+        else boot(app);
+        // shutdown() ended it, and in the background no activity comes to start it again.
+        if (process != null) BackgroundService.start(app);
     }
 
     private static long procStartTime(int pid) {

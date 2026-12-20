@@ -191,6 +191,7 @@ public final class MainActivity extends Activity {
     }
 
     private Kernel.EndListener end;  // Kernel.onEnd while this activity is the one
+    private Runnable gpuLost;  // Kernel.onGpuLost, likewise
     private BootHelp bootHelp;
     private boolean watch;
     private boolean mac;
@@ -332,6 +333,13 @@ public final class MainActivity extends Activity {
             });
         };
         Kernel.onEnd = end;
+        gpuLost = () -> runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            Device device = Device.current(this);
+            panel.showFailure(device.words(getString(R.string.gpu_lost)).toString(),
+                    device.words(getString(R.string.gpu_lost_detail)).toString());
+        });
+        Kernel.onGpuLost = gpuLost;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         // The whole screen, under the system bars and around a camera cutout, as the
         // phone's own panel goes around its.
@@ -1504,6 +1512,7 @@ public final class MainActivity extends Activity {
         if (visible == self) visible = null;
         self.clear();
         if (Kernel.onEnd == end) Kernel.onEnd = null;
+        if (Kernel.onGpuLost == gpuLost) Kernel.onGpuLost = null;
         if (camera != null) { camera.close(); camera = null; }
         if (mac && isFinishing()) MacExternalDisplay.setLaunchDisplayId(android.view.Display.DEFAULT_DISPLAY);
         super.onDestroy();

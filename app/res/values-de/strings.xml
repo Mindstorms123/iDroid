@@ -6,6 +6,9 @@
     <string name="status_first_boot_detail">Das dauert etwa eine Minute. Spätere Starts sind schneller.</string>
     <string name="status_failed">iOS ist nicht gestartet</string>
     <string name="status_failed_detail">Das Protokoll ist files/ikernel.log</string>
+    <string name="gpu_lost_restart">Der Grafiktreiber ist ausgefallen. iOS startet neu.</string>
+    <string name="gpu_lost">Der Grafiktreiber ist erneut ausgefallen</string>
+    <string name="gpu_lost_detail">Verlasse iDroid und öffne es wieder, um iOS zu starten. Das Protokoll ist files/gpu-host.lost.log</string>
 
     <!-- The first-run guide (SetupActivity). -->
     <string name="setup_step">Schritt %1$d von %2$d</string>
