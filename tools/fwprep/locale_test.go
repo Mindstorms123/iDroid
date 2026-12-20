@@ -1456,4 +1456,175 @@ func TestApplyPerformanceModeBackgroundRefresh(t *testing.T) {
 			t.Fatalf("original Background App Refresh value lost after corrupt re-enable: %#v", usDoc)
 		}
 	})
+
+	t.Run("reenable_after_failed_exit_user_settings_changed", func(t *testing.T) {
+		newEntry := func(withValue bool, val bool) map[string]any {
+			e := map[string]any{"ask": false, "extra": "kept"}
+			if withValue {
+				e["value"] = val
+			}
+			return e
+		}
+		cases := []struct {
+			name             string
+			initial          map[string]any
+			repaired         map[string]any // nil means omit allowAutomaticAppUpdates
+			corruptOnReenter bool
+			wantSavedOnErr   string
+			wantPresent      bool
+			wantHasValue     bool
+			wantValue        bool
+			wantAskAndExtra  bool
+		}{
+			{
+				name:            "false_then_user_enabled",
+				initial:         newEntry(true, false),
+				repaired:        newEntry(true, true),
+				wantPresent:     true,
+				wantHasValue:    true,
+				wantValue:       true,
+				wantAskAndExtra: true,
+			},
+			{
+				name:            "true_still_false",
+				initial:         newEntry(true, true),
+				repaired:        newEntry(true, false),
+				wantPresent:     true,
+				wantHasValue:    true,
+				wantValue:       true,
+				wantAskAndExtra: true,
+			},
+			{
+				name:            "value_absent_still_false",
+				initial:         newEntry(false, false),
+				repaired:        newEntry(true, false),
+				wantPresent:     true,
+				wantHasValue:    false,
+				wantAskAndExtra: true,
+			},
+			{
+				name:             "true_still_corrupt_on_reenable",
+				initial:          newEntry(true, true),
+				repaired:         newEntry(true, false),
+				corruptOnReenter: true,
+				wantSavedOnErr:   prefSavedTrue,
+				wantPresent:      true,
+				wantHasValue:     true,
+				wantValue:        true,
+				wantAskAndExtra:  true,
+			},
+			{
+				name:             "value_absent_still_corrupt_on_reenable",
+				initial:          newEntry(false, false),
+				repaired:         newEntry(true, false),
+				corruptOnReenter: true,
+				wantSavedOnErr:   prefSavedValueAbsent,
+				wantPresent:      true,
+				wantHasValue:     false,
+				wantAskAndExtra:  true,
+			},
+			{
+				name:            "true_value_missing_now",
+				initial:         newEntry(true, true),
+				repaired:        newEntry(false, false),
+				wantPresent:     true,
+				wantHasValue:    true,
+				wantValue:       true,
+				wantAskAndExtra: true,
+			},
+			{
+				name:            "true_entry_missing_now",
+				initial:         newEntry(true, true),
+				repaired:        nil,
+				wantPresent:     true,
+				wantHasValue:    true,
+				wantValue:       true,
+				wantAskAndExtra: false,
+			},
+			{
+				name:            "false_value_missing_now",
+				initial:         newEntry(true, false),
+				repaired:        newEntry(false, false),
+				wantPresent:     true,
+				wantHasValue:    true,
+				wantValue:       false,
+				wantAskAndExtra: true,
+			},
+			{
+				name:            "false_entry_missing_now",
+				initial:         newEntry(true, false),
+				repaired:        nil,
+				wantPresent:     true,
+				wantHasValue:    true,
+				wantValue:       false,
+				wantAskAndExtra: false,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				root := t.TempDir()
+				us := writeUserSettingsTestPlist(t, root, map[string]any{
+					"restrictedBool": map[string]any{
+						"allowAutomaticAppUpdates": tc.initial,
+					},
+				})
+				if err := applyLocale(root, localeSettings{Performance: "yes"}); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(us, []byte("<bad"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := applyLocale(root, localeSettings{Performance: "no"}); err == nil {
+					t.Fatal("expected error for corrupt UserSettings.plist on exit")
+				}
+				if tc.corruptOnReenter {
+					if err := applyLocale(root, localeSettings{Performance: "yes"}); err == nil {
+						t.Fatal("expected error while UserSettings.plist is still corrupt on re-enable")
+					}
+					raw, err := os.ReadFile(filepath.Join(root, localeStamp))
+					if err != nil {
+						t.Fatal(err)
+					}
+					var st localeSettings
+					if err := json.Unmarshal(raw, &st); err != nil {
+						t.Fatal(err)
+					}
+					if st.PerfSaved == nil || st.PerfSaved.BackgroundRefresh != tc.wantSavedOnErr {
+						t.Fatalf("saved baseline lost while still corrupt: %#v (want %q)", st.PerfSaved, tc.wantSavedOnErr)
+					}
+				}
+				rb := map[string]any{}
+				if tc.repaired != nil {
+					rb["allowAutomaticAppUpdates"] = tc.repaired
+				}
+				writeUserSettingsTestPlist(t, root, map[string]any{"restrictedBool": rb})
+				if err := applyLocale(root, localeSettings{Performance: "yes"}); err != nil {
+					t.Fatal(err)
+				}
+				doc, _, _ := readUserSettingsTestPlist(t, us)
+				if entry, ok := autoUpdatesEntry(t, doc); !ok || entry["value"] != false {
+					t.Fatalf("re-enable did not set value=false: %#v", doc)
+				}
+				if err := applyLocale(root, localeSettings{Performance: "no"}); err != nil {
+					t.Fatal(err)
+				}
+				doc, _, _ = readUserSettingsTestPlist(t, us)
+				entry, ok := autoUpdatesEntry(t, doc)
+				if ok != tc.wantPresent {
+					t.Fatalf("entry presence=%v want=%v doc=%#v", ok, tc.wantPresent, doc)
+				}
+				if tc.wantAskAndExtra && (entry["ask"] != false || entry["extra"] != "kept") {
+					t.Fatalf("metadata lost: %#v", entry)
+				}
+				if !tc.wantAskAndExtra && entry["ask"] != false {
+					t.Fatalf("recreated ask field missing: %#v", entry)
+				}
+				val, hasValue := entry["value"]
+				if hasValue != tc.wantHasValue || (hasValue && val != tc.wantValue) {
+					t.Fatalf("value=%v (present=%v) want=%v (present=%v) entry=%#v",
+						val, hasValue, tc.wantValue, tc.wantHasValue, entry)
+				}
+			})
+		}
+	})
 }

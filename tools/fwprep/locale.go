@@ -241,6 +241,10 @@ func applyLocale(root string, want localeSettings) error {
 			if err != nil {
 				return err
 			}
+		} else if now, err := readUserSettingsBoolState(usPath); err == nil && now == prefSavedTrue {
+			// Performance mode only writes false, so the user has turned it on since. A file that is
+			// still unreadable keeps the baseline; disableBackgroundRefresh reports the error.
+			bg = now
 		}
 		saved = &perfSavedState{
 			ReduceMotion:       rm,
