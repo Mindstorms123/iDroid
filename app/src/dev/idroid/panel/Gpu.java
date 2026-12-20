@@ -840,10 +840,7 @@ final class Gpu {
      * selected ceiling bounded by the screen, including equality; Auto remains 0.
      */
     static int limitedRate(Context c) {
-        Device device = Device.current(c);
-        boolean perf = device == Device.PHONE
-                && c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(PerformanceMode.KEY, false);
-        int limit = PerformanceMode.effectiveRefreshHz(RefreshMode.current(c).hz, device.model, perf);
+        int limit = RefreshMode.current(c).hz;
         if (limit <= 0) return 0;
         float rate = Math.min(limit, allowedRate(c, false));
         return rate >= 10 ? Math.round(rate) : 0;
