@@ -275,6 +275,13 @@ final class GesturePolicy {
         boolean stepValid(int run) {
             return held && ending && run == this.run;
         }
+
+        /** A new finger comes down: true if one is still on its way to its end, which is now. */
+        boolean finish() {
+            if (!held || !ending) return false;
+            released();
+            return true;
+        }
     }
 
     /** Matches Android's config_navBarInteractionMode (0=3-button, 1=2-button, 2=gestural). */

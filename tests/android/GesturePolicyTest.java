@@ -361,6 +361,50 @@ public final class GesturePolicyTest {
         check(!h.resume(true, GesturePolicy.RightEdge.FORWARD), "fresh normal end does not revive");
         h.released();
         check(!h.stepValid(freshRun), "final release invalidates fresh run");
+
+        // 10) finish(): false when not held / active / waiting / already released.
+        check(!h.finish(), "finish when idle returns false");
+        h.start(true, GesturePolicy.RightEdge.BACK);
+        check(!h.finish(), "finish when active returns false");
+        h.waitForCallback();
+        check(!h.finish(), "finish when waiting returns false");
+        check(h.isWaiting(), "rejected finish leaves waiting intact");
+
+        // New finger while waiting (PanelView calls abandon -> end(false) -> finish()).
+        check(h.abandon(), "abandon before finish while waiting");
+        int waitEndRun = h.end(false);
+        check(waitEndRun != 0 && h.stepValid(waitEndRun), "end after abandon while waiting");
+        check(h.finish(), "finish ends waiting-cancelled swipe immediately");
+        check(!h.isWaiting() && !h.isEnding() && !h.stepValid(waitEndRun), "finish clears state and invalidates steps");
+        check(!h.finish(), "second finish returns false");
+        check(!h.resume(true, GesturePolicy.RightEdge.BACK), "late callback after finish does not revive");
+
+        // New finger during a normal (non-gaveUp) end.
+        h.start(false, GesturePolicy.RightEdge.BACK);
+        int midEndRun = h.end(false);
+        check(midEndRun != 0 && h.stepValid(midEndRun), "normal end running");
+        check(h.finish(), "finish during normal end returns true");
+        check(!h.isEnding() && !h.stepValid(midEndRun), "finish invalidates normal end steps");
+        check(!h.resume(false, GesturePolicy.RightEdge.BACK), "late callback after normal finish does not revive");
+        // Immediate new start() succeeds and old run stays invalid.
+        h.start(true, GesturePolicy.RightEdge.FORWARD);
+        check(!h.stepValid(midEndRun), "old run stays invalid after immediate start");
+
+        // New finger during a gaveUp end.
+        h.waitForCallback();
+        int gaveUpFinishRun = h.end(true);
+        check(gaveUpFinishRun != 0 && h.stepValid(gaveUpFinishRun), "gaveUp end running");
+        check(!h.abandon(), "abandon on gaveUp before finish returns false");
+        check(h.finish(), "finish during gaveUp end returns true");
+        check(!h.isEnding() && !h.stepValid(gaveUpFinishRun), "finish invalidates gaveUp steps");
+        check(!h.resume(true, GesturePolicy.RightEdge.FORWARD), "late callback after gaveUp finish does not revive");
+
+        // Immediate new start() after finish() works; finish() after released() is false.
+        h.start(true, GesturePolicy.RightEdge.BACK);
+        int nextRun = h.end(false);
+        check(nextRun != 0 && nextRun != gaveUpFinishRun && h.stepValid(nextRun), "new swipe after finish works");
+        h.released();
+        check(!h.finish(), "finish after released returns false");
     }
 
     public static void main(String[] args) {

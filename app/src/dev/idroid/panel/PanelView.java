@@ -1923,6 +1923,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private boolean backFromRight;     // main thread: true when handling a right-edge swipe
     private GesturePolicy.RightEdge backRightEdge = GesturePolicy.RightEdge.BACK;
     private float backX, backY;        // where it is on the panel, 0..1
+    private float backTo;              // backX at the end of its way
     private final GesturePolicy.RightEdgeSwipe rightSwipe = new GesturePolicy.RightEdgeSwipe();
     private final Runnable backCancelFallback = () -> {
         if (back.isWaiting()) backEnd(false, true);
@@ -2033,6 +2034,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         final int f = backFinger;
         final float from = backX;
         final float to = GesturePolicy.backEndTargetX(backFromRight, backRightEdge, backX, commit);
+        backTo = to;
         for (int s = 1; s <= BACK_END_STEPS; ++s) {
             final int step = s;
             postDelayed(() -> {
@@ -2047,6 +2049,17 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 }
             }, s * BACK_END_STEP_MS);
         }
+    }
+
+    /** The last swipe ends at once where it was going, so that it does not hold up the next one. */
+    private void finishBack() {
+        int f = backFinger;
+        if (!backHeld() || !back.finish()) return;
+        backX = backTo;
+        sendBackTouch(f, PanelLink.MOVE, backX, backY);
+        sendBackTouch(f, PanelLink.UP, backX, backY);
+        pointerOfFinger[f] = -1;
+        backFinger = -1;
     }
 
     // Use a pointer outside Android's ID range so cancelTouches() also releases this swipe.
@@ -2533,7 +2546,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN: {
                 int i = e.getActionIndex();
-                if (action == MotionEvent.ACTION_DOWN && back.abandon()) backEnd(false);
+                if (action == MotionEvent.ACTION_DOWN) {
+                    if (back.abandon()) backEnd(false);
+                    finishBack();
+                }
                 if (action == MotionEvent.ACTION_POINTER_DOWN) {
                     rightSwipe.onSecondaryPointerDown();
                     if (rightSwipe.isActive()) break;
