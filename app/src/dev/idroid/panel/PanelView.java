@@ -1958,6 +1958,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             return true;  // or the last one is still ending
         }
         endFling();
+        liftTouches();
         int f = fingerOf(SYNTHETIC, true);
         if (f < 0) return true;  // every finger down
         backFinger = f;
@@ -1969,6 +1970,25 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         sendBackTouch(f, PanelLink.DOWN, backX, backY);  // at the rim: iOS sees a finger come in over the edge
         backMove(touchX, touchY);
         return true;
+    }
+
+    /**
+     * Android tells of its back gesture before it takes the touch that became it, so that finger
+     * is still down in iOS. With a second one iOS sees no swipe from the edge: lift the first.
+     * What is left of the touch finds no finger and goes nowhere.
+     */
+    private void liftTouches() {
+        if (rightSwipe.isArmed()) rightSwipe.reset();  // an active one is what starts this swipe
+        long now = SystemClock.uptimeMillis() * 1000000L;
+        for (int f = 0; f < MAX_FINGERS; f++) {
+            if (pointerOfFinger[f] < 0) continue;
+            link.touch(now, f, PanelLink.CANCEL, fingerX[f], fingerY[f], touchMode != MacTouchMode.TOUCHSCREEN);
+            pointerOfFinger[f] = -1;
+        }
+        if (stylusPointerId >= 0) {
+            link.stylus(now, PanelLink.STYLUS_CANCEL, 0, stylusX, stylusY, 0f, 0f, 0f);
+            stylusPointerId = -1;
+        }
     }
 
     private void sendBackTouch(int finger, int phase, float u, float v) {
