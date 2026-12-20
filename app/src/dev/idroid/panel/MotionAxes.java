@@ -189,6 +189,63 @@ final class MotionAxes {
         }
     }
 
+    /**
+     * Latest foreground sample snapshot for {@link MotionLink}: keeps each sensor's value,
+     * metadata, and timestamp together, and optionally caps callbacks at 5 Hz ({@link #IDLE_US})
+     * in performance mode without altering unthrottled mode.
+     */
+    static final class LinkBuffer {
+        final long[] times;
+        final float[] values;
+        final float[] quaternion = new float[4];
+        float headingError;
+        int accuracy;
+        private boolean throttled;
+        private final RateGate[] gates;
+
+        LinkBuffer(int sensorCount) {
+            times = new long[sensorCount];
+            values = new float[(sensorCount - 1) * 3];
+            gates = new RateGate[sensorCount];
+        }
+
+        void start(boolean throttle) {
+            throttled = throttle;
+            for (int i = 0; i < gates.length; i++) {
+                gates[i] = throttle ? new RateGate() : null;
+            }
+        }
+
+        void stop() {
+            throttled = false;
+            java.util.Arrays.fill(gates, null);
+            java.util.Arrays.fill(times, 0);
+            java.util.Arrays.fill(values, 0);
+            java.util.Arrays.fill(quaternion, 0);
+            accuracy = 0;
+            headingError = 0;
+        }
+
+        boolean acceptVector(int slot, long ns, float[] v, int acc) {
+            if (slot < 0 || slot >= gates.length - 1 || ns <= times[slot]) return false;
+            if (throttled && !gates[slot].accept(ns, IDLE_US)) return false;
+            System.arraycopy(v, 0, values, 3 * slot, 3);
+            if (slot == 2) accuracy = acc;
+            times[slot] = ns;
+            return true;
+        }
+
+        boolean acceptRotation(long ns, float[] q, float err) {
+            int slot = gates.length - 1;
+            if (ns <= times[slot]) return false;
+            if (throttled && !gates[slot].accept(ns, IDLE_US)) return false;
+            System.arraycopy(q, 0, quaternion, 0, 4);
+            headingError = err;
+            times[slot] = ns;
+            return true;
+        }
+    }
+
     static final class RawAcceleration {
         private static final int RAW_SLOTS = 16;
         private final float[] previous = new float[4], result = new float[3];

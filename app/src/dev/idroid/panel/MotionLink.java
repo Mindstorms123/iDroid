@@ -18,7 +18,6 @@ import android.view.Display;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.util.Arrays;
 
 /** One foreground subscription shared by all readers. No history or location data. */
 final class MotionLink implements SensorEventListener {
@@ -29,17 +28,14 @@ final class MotionLink implements SensorEventListener {
     private Display display;
     private final Context appContext;
     private final SensorManager manager;
-    private final long[] times = new long[TYPES.length];
-    private final float[] values = new float[15];
-    private float headingError;
-    private final float[] quaternion = new float[4], portrait = new float[4];
+    private final MotionAxes.LinkBuffer buffer = new MotionAxes.LinkBuffer(TYPES.length);
+    private final float[] tempQ = new float[4], portrait = new float[4];
     private final float[] matrix = new float[9], angles = new float[3];
     private boolean magnetic;
     private Handler worker;
     private static MotionLink instance;
     private int users;
     private long until;
-    private int accuracy;
     private boolean listening;
     private Runnable expire;
 
@@ -117,8 +113,9 @@ final class MotionLink implements SensorEventListener {
                 worker = owner;
                 expire = () -> expire(owner);
             }
-            int periodUs = PerformanceMode.effectiveMotionLinkPeriodUs(Device.current(appContext).model,
-                    appContext.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(PerformanceMode.KEY, false));
+            boolean perf = Kernel.effectivePerformanceMode(appContext);
+            int periodUs = PerformanceMode.effectiveMotionLinkPeriodUs(Device.current(appContext).model, perf);
+            buffer.start(perf);
             for (int type : TYPES) {
                 Sensor sensor = manager.getDefaultSensor(type);
                 boolean registered = sensor != null && manager.registerListener(this, sensor, periodUs, worker);
@@ -131,32 +128,35 @@ final class MotionLink implements SensorEventListener {
                 }
                 listening |= registered;
             }
-            if (!listening) return null;
+            if (!listening) {
+                buffer.stop();
+                return null;
+            }
             worker.postDelayed(expire, 3000);
         }
         long now = SystemClock.elapsedRealtimeNanos();
         int mask = 0;
-        for (int i = 0; i < times.length; i++) {
-            if (times[i] != 0 && now - times[i] <= 1000000000L) mask |= 1 << i;
+        for (int i = 0; i < buffer.times.length; i++) {
+            if (buffer.times[i] != 0 && now - buffer.times[i] <= 1000000000L) mask |= 1 << i;
         }
         // Bit 6 reports the north reference even while the first sample is pending.
         if (magnetic) mask |= 1 << 6;
         ByteBuffer data = ByteBuffer.allocate(152).order(ByteOrder.LITTLE_ENDIAN);
-        data.putInt(mask).putInt(accuracy).putLong(now);
-        for (long time : times) data.putLong(time);
+        data.putInt(mask).putInt(buffer.accuracy).putLong(now);
+        for (long time : buffer.times) data.putLong(time);
         // Remap the entire snapshot together, including samples cached before a fold.
         int rotation = MotionSensors.portraitSensorRotation(display);
         for (int i = 0; i < 15; i += 3) {
-            float x = values[i], y = values[i + 1];
+            float x = buffer.values[i], y = buffer.values[i + 1];
             data.putFloat(MotionAxes.remapX(rotation, x, y));
-            data.putFloat(MotionAxes.remapY(rotation, x, y)).putFloat(values[i + 2]);
+            data.putFloat(MotionAxes.remapY(rotation, x, y)).putFloat(buffer.values[i + 2]);
         }
-        MotionAxes.remapQuaternion(rotation, quaternion, portrait);
+        MotionAxes.remapQuaternion(rotation, buffer.quaternion, portrait);
         for (float component : portrait) data.putFloat(component);
         SensorManager.getRotationMatrixFromVector(matrix, portrait);
         SensorManager.getOrientation(matrix, angles);
         data.putFloat(magnetic ? (float)((Math.toDegrees(angles[0]) + 360) % 360) : -1);
-        data.putFloat(magnetic ? headingError : -1);
+        data.putFloat(magnetic ? buffer.headingError : -1);
         return data.array();
     }
 
@@ -165,10 +165,7 @@ final class MotionLink implements SensorEventListener {
         listening = false;
         worker.removeCallbacks(expire);
         manager.unregisterListener(this);
-        Arrays.fill(times, 0);
-        Arrays.fill(values, 0);
-        Arrays.fill(quaternion, 0);
-        accuracy = 0;
+        buffer.stop();
     }
 
     @Override public synchronized void onSensorChanged(SensorEvent event) {
@@ -176,14 +173,15 @@ final class MotionLink implements SensorEventListener {
         int type = event.sensor.getType();
         if (type == Sensor.TYPE_GAME_ROTATION_VECTOR) type = Sensor.TYPE_ROTATION_VECTOR;
         for (int i = 0; i < TYPES.length; i++) {
-            if (type != TYPES[i] || event.timestamp <= times[i]) continue;
+            if (type != TYPES[i] || event.timestamp <= buffer.times[i]) continue;
             float[] v = event.values;
             if (i == 5) {
-                SensorManager.getQuaternionFromVector(quaternion, v);
-                headingError = v.length > 4 && v[4] >= 0 ? (float)Math.toDegrees(v[4]) : -1;
-            } else System.arraycopy(v, 0, values, 3 * i, 3);
-            if (i == 2) accuracy = event.accuracy;
-            times[i] = event.timestamp;
+                SensorManager.getQuaternionFromVector(tempQ, v);
+                float err = v.length > 4 && v[4] >= 0 ? (float)Math.toDegrees(v[4]) : -1;
+                buffer.acceptRotation(event.timestamp, tempQ, err);
+            } else {
+                buffer.acceptVector(i, event.timestamp, v, event.accuracy);
+            }
             return;
         }
     }

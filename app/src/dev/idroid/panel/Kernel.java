@@ -39,6 +39,7 @@ final class Kernel {
     static volatile BootStats stats;
     private static volatile String activeMacPanelSpec;
     private static volatile File lastMacPanelFile;
+    private static final PerformanceMode.Session perfSession = new PerformanceMode.Session();
     private static Process process;  // the first ikernel process (launchd), if this app process started it
     private static VideoDecoderLink video;  // owned by this boot, not by an Activity
     private static boolean shuttingDown;  // terminal for this app process, guarded by Kernel.class
@@ -52,6 +53,14 @@ final class Kernel {
 
     static boolean gpuRequired() {
         return gpuRequired;
+    }
+
+    static boolean effectivePerformanceMode(Context c) {
+        Device current = Device.current(c);
+        if (current != Device.PHONE) return false;
+        boolean configured = c.getSharedPreferences("panel", Context.MODE_PRIVATE)
+                .getBoolean(PerformanceMode.KEY, false);
+        return perfSession.effective(current.home(c), current.model, configured);
     }
 
     private Kernel() { }
@@ -107,6 +116,8 @@ final class Kernel {
         if (process == null && panelAnswers(c)) {
             Device current = Device.current(c);
             if (current == Device.MAC) activeMacPanelSpec = savedMacPanelSpec(c);
+            perfSession.reattach(current.home(c), current.model,
+                    c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(PerformanceMode.KEY, false));
             if ((current == Device.PHONE || current == Device.MAC) && video == null)
                 video = VideoDecoderLink.reattach(home(c), current == Device.MAC);
             if (current.wifiBridge()) {
@@ -122,6 +133,7 @@ final class Kernel {
         WifiLink.stop();
         synchronized (bootLock) {
             killAll();  // what is left of a boot that no longer serves the panel
+            perfSession.clear();
             ++generation;  // a watcher of the last boot's end belongs to that one, not this
         }
         BootStats boot = new BootStats(android.os.SystemClock.elapsedRealtime(), DisplayLink.frames());
@@ -177,7 +189,8 @@ final class Kernel {
         boolean camera = device != Device.PHONE || !safe && panelPrefs.getBoolean(CameraLink.ENABLED, true);
         boolean sileoSetting = !safe && device == Device.PHONE
                 && panelPrefs.getBoolean(SileoBootstrap.ENABLED + device.model, false);
-        boolean perf = device == Device.PHONE && panelPrefs.getBoolean(PerformanceMode.KEY, false);
+        boolean perf = perfSession.beginBoot(home, device.model,
+                panelPrefs.getBoolean(PerformanceMode.KEY, false));
         PhoneDisplay display = null, lighter = null;
         String macPanelSpec = null;
         if (device == Device.PHONE) {
@@ -244,6 +257,7 @@ final class Kernel {
             // exit to report: nothing was started.
             synchronized (boot) { boot.failed = true; }
             gpuRequired = true;
+            perfSession.clear();
             Log.e(TAG, "GPU host unavailable for " + device.system + " (see " + new File(home, "gpu-host.log") + ")");
             return State.FAILED;
         }
@@ -370,6 +384,7 @@ final class Kernel {
 
     private static State launchFailed(Context c, BootStats boot, String reason, Exception e) {
         synchronized (boot) { boot.failed = true; }
+        perfSession.clear();
         ExitReport.save(c, 0, 0, 0);
         Log.e(TAG, reason, e);
         return State.FAILED;
@@ -475,6 +490,7 @@ final class Kernel {
         WifiLink.stop();
         ExitReport.finish();
         killAll();
+        perfSession.clear();
         stats = null;
         process = null;
         activeMacPanelSpec = null;
@@ -812,6 +828,7 @@ final class Kernel {
         ExitReport.finish();
         TorchLink.turnOff();
         killAll();
+        perfSession.clear();
         stats = null;
         process = null;
         activeMacPanelSpec = null;

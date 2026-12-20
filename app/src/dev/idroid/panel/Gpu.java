@@ -790,8 +790,7 @@ final class Gpu {
         // paces its frames at the limit and PanelView asks the panel for its reported rate.
         // Keep 60 Hz on small-floor GPUs (e.g. 2-core Mali-G57) so high-refresh panels do not saturate them.
         float allowed = allowedRate(c, device, a.small);
-        boolean perf = device == Device.PHONE
-                && c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(PerformanceMode.KEY, false);
+        boolean perf = device == Device.PHONE && Kernel.effectivePerformanceMode(c);
         int limit = PerformanceMode.effectiveRefreshHz(RefreshMode.current(c).hz, device.model, perf);
         if (limit > 0 && allowed > limit) allowed = limit;
         if (allowed >= 10) Collections.addAll(o, "--refresh", String.valueOf(Math.round(allowed)));

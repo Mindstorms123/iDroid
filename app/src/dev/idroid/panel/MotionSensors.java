@@ -49,7 +49,7 @@ final class MotionSensors implements SensorEventListener {
     private final MotionAxes.RateGate[] gates = new MotionAxes.RateGate[4];
     private final AmbientLight light;
     private final int[] micros = new int[8];  // what iOS last asked for each; 0: off
-    private int appliedCompassUs;
+    private volatile int appliedCompassUs;
     private final HandlerThread thread = new HandlerThread("motion-sensors");
     private final Handler handler;
     private final DisplayManager.DisplayListener displayListener;
@@ -101,7 +101,7 @@ final class MotionSensors implements SensorEventListener {
         }
         if (sensor < 1 || sensor >= micros.length) return;
         int effectiveUs = PerformanceMode.effectiveSensorIntervalUs(sensor, us, Device.current(context).model,
-                context.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(PerformanceMode.KEY, false));
+                Kernel.effectivePerformanceMode(context));
         if (micros[sensor] == effectiveUs) return;
         if (effectiveUs != 0) refreshDisplayRotation();
         if (sensor == DEVICE_MOTION) {
@@ -158,11 +158,14 @@ final class MotionSensors implements SensorEventListener {
     private void applyCompassMotionRateLocked(int us) {
         if (compassRotation == null || compassMag == null || appliedCompassUs == us) return;
         if (appliedCompassUs != 0) manager.unregisterListener(compass);
-        appliedCompassUs = us;
         if (us == 0) {
+            compassGate = null;
+            appliedCompassUs = 0;
             resetCompassStateLocked();
             return;
         }
+        appliedCompassUs = us;
+        compassGate = new MotionAxes.RateGate();
         int at = Math.max(us, FASTEST_US);
         manager.registerListener(compass, compassRotation, at, handler);
         boolean magOk = manager.registerListener(compass, compassMag, at, handler);
@@ -201,6 +204,7 @@ final class MotionSensors implements SensorEventListener {
         manager.unregisterListener(compass);
         manager.unregisterListener(orientation);
         light.off();
+        compassGate = null;
         appliedCompassUs = 0;
         resetCompassStateLocked();
         handler.removeCallbacks(pulseFollowup);
@@ -400,6 +404,7 @@ final class MotionSensors implements SensorEventListener {
     private boolean hasCompassMag, hasCompassCalMag, compassCalMagRegistered, loggedFirstCompass;
     private int compassCalMagAccuracy = SensorManager.SENSOR_STATUS_NO_CONTACT;
     private int compassRotationAccuracy = SensorManager.SENSOR_STATUS_NO_CONTACT;
+    private volatile MotionAxes.RateGate compassGate;
     private final SensorEventListener compass = new SensorEventListener() {
         @Override
         public void onSensorChanged(SensorEvent e) {
@@ -439,6 +444,9 @@ final class MotionSensors implements SensorEventListener {
                     compassCalMagAccuracy, hasCalMag, compassRotationAccuracy, estRad,
                     hasCompassCalMag, compassAccDegOut);
             if (calLevel == 0) return;
+            MotionAxes.RateGate gate = compassGate;
+            int us = appliedCompassUs;
+            if (gate == null || us == 0 || !gate.accept(e.timestamp, us)) return;
             float accDeg = compassAccDegOut[0];
             int rot = cachedPortraitRotation;
             SensorManager.getQuaternionFromVector(compassQuat, e.values);  // w, x, y, z

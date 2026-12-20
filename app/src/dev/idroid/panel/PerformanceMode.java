@@ -2,6 +2,11 @@
 
 package dev.idroid.panel;
 
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.List;
 
 /**
@@ -74,13 +79,88 @@ final class PerformanceMode {
         return effective(model, enabled) ? MotionAxes.IDLE_US : 20_000;
     }
 
-    /** Effective iOS Reduce Motion combining Android's animation toggle and performance mode. */
-    static boolean effectiveReduceMotion(boolean removeAnimations, String model, boolean perfEnabled) {
-        return removeAnimations || effective(model, perfEnabled);
-    }
+    /**
+     * Latches the effective performance mode once per guest boot across Activity reconnects and
+     * app process restarts while the guest stays alive.
+     */
+    static final class Session {
+        static final String FILE = "perf-mode";
+        private Boolean latched;
+        private File lastHome;
 
-    /** Effective iOS Reduce Transparency combining CPU rendering and performance mode. */
-    static boolean effectiveReduceTransparency(boolean cpuRendering, String model, boolean perfEnabled) {
-        return cpuRendering || effective(model, perfEnabled);
+        synchronized boolean beginBoot(File home, String model, boolean configured) {
+            if (!isPhone(model)) {
+                clear();
+                latched = false;
+                return false;
+            }
+            latched = configured;
+            lastHome = home;
+            writeState(home, configured);
+            return configured;
+        }
+
+        synchronized boolean reattach(File home, String model, boolean configured) {
+            if (!isPhone(model)) {
+                latched = false;
+                return false;
+            }
+            lastHome = home;
+            if (latched == null) {
+                Boolean saved = readState(home);
+                latched = saved != null ? saved : configured;
+            }
+            return latched;
+        }
+
+        synchronized boolean effective(File home, String model, boolean configured) {
+            if (!isPhone(model)) return false;
+            if (latched != null) return latched;
+            Boolean saved = readState(home);
+            if (saved != null) {
+                lastHome = home;
+                latched = saved;
+                return saved;
+            }
+            return configured;
+        }
+
+        synchronized void clear() {
+            latched = null;
+            if (lastHome != null) {
+                new File(lastHome, FILE).delete();
+                lastHome = null;
+            }
+        }
+
+        private static Boolean readState(File home) {
+            if (home == null) return null;
+            File file = new File(home, FILE);
+            if (!file.isFile()) return null;
+            try {
+                String text = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8).trim();
+                if ("1".equals(text)) return true;
+                if ("0".equals(text)) return false;
+            } catch (IOException ignored) {
+            }
+            return null;
+        }
+
+        private static void writeState(File home, boolean active) {
+            if (home == null) return;
+            File file = new File(home, FILE);
+            File tmp = new File(home, FILE + ".tmp");
+            try {
+                Files.write(tmp.toPath(), (active ? "1\n" : "0\n").getBytes(StandardCharsets.UTF_8));
+                try {
+                    Files.move(tmp.toPath(), file.toPath(),
+                            StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                } catch (IOException e) {
+                    Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                }
+            } catch (IOException ignored) {
+                tmp.delete();
+            }
+        }
     }
 }

@@ -20,7 +20,10 @@ import (
 // last written (localeStamp), so a choice made in iOS's own Settings stays until Android's
 // changes.
 
-const localeStamp = "private/var/idroid/locale.json"
+const (
+	localeStamp       = "private/var/idroid/locale.json"
+	userSettingsPlist = "private/var/containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles/Library/ConfigurationProfiles/UserSettings.plist"
+)
 
 type localeSettings struct {
 	Locale    string   `json:"locale,omitempty"`
@@ -51,6 +54,7 @@ type perfSavedState struct {
 	ReduceMotion       string `json:"reducemotion,omitempty"`
 	ReduceTransparency string `json:"reducetransparency,omitempty"`
 	BackgroundRefresh  string `json:"backgroundrefresh,omitempty"`
+	BackgroundPending  bool   `json:"backgroundpending,omitempty"`
 }
 
 var kbName = regexp.MustCompile(`^[a-z]{2,3}_[A-Z]{2}$`)
@@ -207,7 +211,7 @@ func applyLocale(root string, want localeSettings) error {
 		}
 	}
 	axPath := filepath.Join(prefs, "com.apple.Accessibility.plist")
-	mtPath := filepath.Join(prefs, "com.apple.mt.plist")
+	usPath := filepath.Join(root, userSettingsPlist)
 	enteringPerf := want.Performance == "yes" && last.Performance != "yes"
 	exitingPerf := want.Performance == "no" && (last.Performance == "yes" || last.PerfSaved != nil)
 	perfActive := want.Performance == "yes" || (want.Performance == "" && last.Performance == "yes")
@@ -222,7 +226,7 @@ func applyLocale(root string, want localeSettings) error {
 		if err != nil {
 			return err
 		}
-		bg, err := readPlistBoolState(mtPath, "KeepAppsUpToDate")
+		bg, err := readUserSettingsBoolState(usPath)
 		if err != nil {
 			return err
 		}
@@ -230,6 +234,7 @@ func applyLocale(root string, want localeSettings) error {
 			ReduceMotion:       rm,
 			ReduceTransparency: rt,
 			BackgroundRefresh:  bg,
+			BackgroundPending:  bg != "",
 		}
 		// Persist the pre-performance baseline before modifying any plist so an
 		// interrupted write cannot overwrite the user's prior iOS settings.
@@ -238,27 +243,26 @@ func applyLocale(root string, want localeSettings) error {
 		if err := writeStamp(stamp, pending); err != nil {
 			return err
 		}
+	} else if perfActive && saved != nil && saved.BackgroundRefresh == "" {
+		// UserSettings.plist is created on first iOS boot; capture and apply once it appears.
+		bg, err := readUserSettingsBoolState(usPath)
+		if err != nil {
+			return err
+		}
+		if bg != "" {
+			saved.BackgroundRefresh = bg
+			saved.BackgroundPending = true
+			pending := last
+			pending.PerfSaved = saved
+			if err := writeStamp(stamp, pending); err != nil {
+				return err
+			}
+		}
 	}
 
-	effectiveMotion := last.ReduceMotion
-	if want.ReduceMotion != "" {
-		effectiveMotion = want.ReduceMotion
-	}
-	effectiveTransparency := last.ReduceTransparency
-	if want.ReduceTransparency != "" {
-		effectiveTransparency = want.ReduceTransparency
-	}
-	if saved != nil && !exitingPerf {
-		if want.ReduceMotion == "no" && last.ReduceMotion == "yes" {
-			saved.ReduceMotion = prefSavedFalse
-		} else if want.ReduceMotion == "yes" {
-			saved.ReduceMotion = prefSavedTrue
-		}
-		if want.ReduceTransparency == "no" && last.ReduceTransparency == "yes" {
-			saved.ReduceTransparency = prefSavedFalse
-		} else if want.ReduceTransparency == "yes" {
-			saved.ReduceTransparency = prefSavedTrue
-		}
+	if saved != nil {
+		updatePerfSavedBool(&saved.ReduceMotion, want.ReduceMotion, last.ReduceMotion)
+		updatePerfSavedBool(&saved.ReduceTransparency, want.ReduceTransparency, last.ReduceTransparency)
 	}
 
 	ax := map[string]any{}
@@ -274,22 +278,20 @@ func applyLocale(root string, want localeSettings) error {
 			if want.ReduceMotion != "" && want.ReduceMotion != last.ReduceMotion {
 				ax["ReduceMotionEnabled"] = true
 			}
-			if want.ReduceTransparency != "" && want.ReduceTransparency != last.ReduceTransparency {
+			if want.ReduceTransparency != "" && want.ReduceTransparency != last.ReduceTransparency &&
+				(want.ReduceTransparency == "yes" || last.ReduceTransparency == "yes") {
 				ax["EnhancedBackgroundContrastEnabled"] = true
 			}
 		}
 	} else if exitingPerf {
-		if effectiveMotion == "yes" {
-			ax["ReduceMotionEnabled"] = true
-		} else {
+		if saved != nil {
 			restorePlistBool(saved, func(s *perfSavedState) string { return s.ReduceMotion },
-				"ReduceMotionEnabled", saved != nil, ax, &axRemove)
-		}
-		if effectiveTransparency == "yes" {
-			ax["EnhancedBackgroundContrastEnabled"] = true
-		} else {
+				"ReduceMotionEnabled", true, ax, &axRemove)
 			restorePlistBool(saved, func(s *perfSavedState) string { return s.ReduceTransparency },
-				"EnhancedBackgroundContrastEnabled", saved != nil, ax, &axRemove)
+				"EnhancedBackgroundContrastEnabled", true, ax, &axRemove)
+		} else {
+			ax["ReduceMotionEnabled"] = want.ReduceMotion == "yes" || (want.ReduceMotion == "" && last.ReduceMotion == "yes")
+			ax["EnhancedBackgroundContrastEnabled"] = want.ReduceTransparency == "yes" || (want.ReduceTransparency == "" && last.ReduceTransparency == "yes")
 		}
 	} else {
 		if want.ReduceMotion != "" && want.ReduceMotion != last.ReduceMotion {
@@ -309,16 +311,13 @@ func applyLocale(root string, want localeSettings) error {
 		}
 	}
 
-	mtSet := map[string]any{}
-	var mtRemove []string
-	if enteringPerf {
-		mtSet["KeepAppsUpToDate"] = false
-	} else if exitingPerf {
-		restorePlistBool(saved, func(s *perfSavedState) string { return s.BackgroundRefresh },
-			"KeepAppsUpToDate", true, mtSet, &mtRemove)
-	}
-	if len(mtSet) > 0 || len(mtRemove) > 0 {
-		if err := applyPlistKeys(mtPath, mtSet, mtRemove); err != nil {
+	if perfActive && saved != nil && saved.BackgroundRefresh != "" && (enteringPerf || saved.BackgroundPending) {
+		if err := disableBackgroundRefresh(usPath); err != nil {
+			return err
+		}
+		saved.BackgroundPending = false
+	} else if exitingPerf && saved != nil && saved.BackgroundRefresh != "" {
+		if err := restoreBackgroundRefresh(usPath, saved.BackgroundRefresh); err != nil {
 			return err
 		}
 	}
@@ -332,6 +331,28 @@ func applyLocale(root string, want localeSettings) error {
 		next.PerfSaved = saved
 	}
 	return writeStamp(stamp, next)
+}
+
+func boolState(val any) string {
+	switch v := val.(type) {
+	case bool:
+		if v {
+			return prefSavedTrue
+		}
+		return prefSavedFalse
+	case uint64:
+		if v != 0 {
+			return prefSavedTrue
+		}
+		return prefSavedFalse
+	case int64:
+		if v != 0 {
+			return prefSavedTrue
+		}
+		return prefSavedFalse
+	default:
+		return prefSavedAbsent
+	}
 }
 
 func readPlistBoolState(path, key string) (string, error) {
@@ -353,24 +374,118 @@ func readPlistBoolState(path, key string) (string, error) {
 	if !ok {
 		return prefSavedAbsent, nil
 	}
-	switch v := val.(type) {
-	case bool:
-		if v {
-			return prefSavedTrue, nil
-		}
-		return prefSavedFalse, nil
-	case uint64:
-		if v != 0 {
-			return prefSavedTrue, nil
-		}
-		return prefSavedFalse, nil
-	case int64:
-		if v != 0 {
-			return prefSavedTrue, nil
-		}
-		return prefSavedFalse, nil
+	return boolState(val), nil
+}
+
+func readUserSettings(path string) (doc map[string]any, format int, mode os.FileMode, exists bool, err error) {
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil, 0, 0, false, nil
+	}
+	if err != nil {
+		return nil, 0, 0, false, err
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil, 0, 0, false, err
+	}
+	format, err = plist.Unmarshal(raw, &doc)
+	if err != nil {
+		return nil, 0, 0, false, fmt.Errorf("%s: %v", path, err)
+	}
+	if doc == nil {
+		return nil, 0, 0, false, fmt.Errorf("%s: not a dictionary", path)
+	}
+	if format != plist.BinaryFormat && format != plist.XMLFormat {
+		format = plist.XMLFormat
+	}
+	perm := st.Mode().Perm()
+	if perm == 0 {
+		perm = 0o600
+	}
+	return doc, format, perm, true, nil
+}
+
+func userSettingsBoolState(doc map[string]any) string {
+	rb, _ := doc["restrictedBool"].(map[string]any)
+	entry, _ := rb["allowAutomaticAppUpdates"].(map[string]any)
+	val, ok := entry["value"]
+	if !ok {
+		return prefSavedAbsent
+	}
+	return boolState(val)
+}
+
+func readUserSettingsBoolState(path string) (string, error) {
+	doc, _, _, exists, err := readUserSettings(path)
+	if err != nil || !exists {
+		return "", err
+	}
+	return userSettingsBoolState(doc), nil
+}
+
+func writeUserSettings(path string, doc map[string]any, format int, mode os.FileMode) error {
+	var out []byte
+	var err error
+	if format == plist.XMLFormat {
+		out, err = plist.MarshalIndent(doc, format, "\t")
+	} else {
+		out, err = plist.Marshal(doc, format)
+	}
+	if err != nil {
+		return err
+	}
+	return writeFileAtomicMode(path, out, mode)
+}
+
+func disableBackgroundRefresh(path string) error {
+	doc, format, mode, exists, err := readUserSettings(path)
+	if err != nil || !exists {
+		return err
+	}
+	rb, _ := doc["restrictedBool"].(map[string]any)
+	if rb == nil {
+		rb = map[string]any{}
+		doc["restrictedBool"] = rb
+	}
+	entry, _ := rb["allowAutomaticAppUpdates"].(map[string]any)
+	if entry == nil {
+		rb["allowAutomaticAppUpdates"] = map[string]any{"ask": false, "value": false}
+	} else if v, ok := entry["value"].(bool); ok && !v {
+		return nil
+	} else {
+		entry["value"] = false
+	}
+	return writeUserSettings(path, doc, format, mode)
+}
+
+func restoreBackgroundRefresh(path, savedState string) error {
+	doc, format, mode, exists, err := readUserSettings(path)
+	if err != nil || !exists {
+		return err
+	}
+	// Keep the user's in-iOS choice if allowAutomaticAppUpdates is no longer our false.
+	if userSettingsBoolState(doc) != prefSavedFalse {
+		return nil
+	}
+	rb, _ := doc["restrictedBool"].(map[string]any)
+	entry, _ := rb["allowAutomaticAppUpdates"].(map[string]any)
+	switch savedState {
+	case prefSavedTrue:
+		entry["value"] = true
+	case prefSavedAbsent:
+		delete(rb, "allowAutomaticAppUpdates")
 	default:
-		return prefSavedAbsent, nil
+		return nil
+	}
+	return writeUserSettings(path, doc, format, mode)
+}
+
+func updatePerfSavedBool(saved *string, want, last string) {
+	if want == "yes" && last != "yes" {
+		*saved = prefSavedTrue
+	} else if want == "no" && last == "yes" {
+		*saved = prefSavedFalse
 	}
 }
 

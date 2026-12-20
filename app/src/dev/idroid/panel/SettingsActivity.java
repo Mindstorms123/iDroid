@@ -1418,7 +1418,7 @@ public final class SettingsActivity extends Activity {
             phoneDisplay = activeDisplay;
             LinearLayout screen = group(getString(R.string.phone_display));
             phoneZoomDetail = row(screen, getString(R.string.phone_zoom), pointsLabel(activeDisplay.requestedWidth, activeDisplay),
-                    v -> chooseDisplay(prefs, display, true));
+                    v -> chooseDisplay(prefs, activeDisplay, true));
             String qualityDetail = PerformanceMode.overridesQuality(savedQuality, current.model, perf)
                     ? getString(R.string.settings_performance_mode_override_quality, activeDisplay.mode(),
                             savedQuality == PhoneDisplay.AUTO

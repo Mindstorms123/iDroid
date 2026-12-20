@@ -672,6 +672,70 @@ public final class MotionAxesTest {
               "cal mag registration failure with explicit 18 deg heading estimate uses estimate");
     }
 
+    private static void testLinkBuffer() {
+        // Unthrottled: 50 Hz callbacks all update values, accuracy, rotation, and timestamps.
+        MotionAxes.LinkBuffer buf = new MotionAxes.LinkBuffer(6);
+        buf.start(false);
+        int accepted = 0;
+        for (int i = 0; i < 50; i++) {
+            long ns = (i + 1) * 20_000_000L;
+            if (buf.acceptVector(0, ns, new float[]{i, i + 1, i + 2}, 0)) accepted++;
+        }
+        check(accepted == 50 && buf.times[0] == 50 * 20_000_000L && near(buf.values[0], 49f),
+                "unthrottled LinkBuffer accepts all 50 Hz samples");
+
+        // Throttled (performance mode): 50 Hz callbacks are capped at 5 Hz and rejected callbacks
+        // never alter values, accuracy, headingError, or quaternion relative to times[i].
+        buf.stop();
+        buf.start(true);
+        int accelCount = 0;
+        boolean aligned = true;
+        for (int i = 0; i < 50; i++) {
+            long ns = (i + 1) * 20_000_000L;
+            long prevTime = buf.times[0];
+            float prevX = buf.values[0];
+            boolean ok = buf.acceptVector(0, ns, new float[]{i + 100, 0, 0}, 0);
+            if (ok) {
+                accelCount++;
+                aligned &= buf.times[0] == ns && near(buf.values[0], i + 100);
+            } else {
+                aligned &= buf.times[0] == prevTime && near(buf.values[0], prevX);
+            }
+            // Independent sensor slot (mag=2, rotation=5) is not blocked by accel's gate.
+            long magPrevTime = buf.times[2];
+            int magPrevAcc = buf.accuracy;
+            float magPrevX = buf.values[6];
+            if (buf.acceptVector(2, ns + 5_000_000L, new float[]{i + 200, 1, 2}, i % 4)) {
+                aligned &= buf.times[2] == ns + 5_000_000L && buf.accuracy == i % 4 && near(buf.values[6], i + 200);
+            } else {
+                aligned &= buf.times[2] == magPrevTime && buf.accuracy == magPrevAcc && near(buf.values[6], magPrevX);
+            }
+            long rotPrevTime = buf.times[5];
+            float rotPrevErr = buf.headingError;
+            float rotPrevW = buf.quaternion[3];
+            if (buf.acceptRotation(ns + 10_000_000L, new float[]{0, 0, 0, i + 1}, i + 10f)) {
+                aligned &= buf.times[5] == ns + 10_000_000L && near(buf.headingError, i + 10f)
+                        && near(buf.quaternion[3], i + 1);
+            } else {
+                aligned &= buf.times[5] == rotPrevTime && near(buf.headingError, rotPrevErr)
+                        && near(buf.quaternion[3], rotPrevW);
+            }
+        }
+        check(aligned, "throttled LinkBuffer keeps values, metadata, and timestamps aligned");
+        check(accelCount == 5, "throttled LinkBuffer caps 50 Hz input to 5 Hz (got " + accelCount + ")");
+
+        // stop() resets gates so a fresh start immediately accepts a forward sample within 200 ms.
+        MotionAxes.LinkBuffer resetBuf = new MotionAxes.LinkBuffer(6);
+        resetBuf.start(true);
+        check(resetBuf.acceptVector(0, 100_000_000L, new float[]{8, 8, 8}, 0)
+                        && !resetBuf.acceptVector(0, 120_000_000L, new float[]{8, 8, 8}, 0),
+                "fresh LinkBuffer accepts initial sample and gates 50 Hz");
+        resetBuf.stop();
+        resetBuf.start(true);
+        check(resetBuf.acceptVector(0, 140_000_000L, new float[]{9, 9, 9}, 0),
+                "stop resets LinkBuffer rate gates");
+    }
+
     public static void main(String[] args) {
         testVectorRemap();
         testFlatFromGravity();
@@ -683,6 +747,7 @@ public final class MotionAxesTest {
         testQuaternionRemap();
         testEnuToNwuAndCompassHeading();
         testGnssCourseAndSpeedFilter();
+        testLinkBuffer();
         if (failures > 0) {
             System.err.println(failures + " failed");
             System.exit(1);

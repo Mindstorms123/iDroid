@@ -2,9 +2,16 @@
 
 package dev.idroid.panel;
 
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 public final class PerformanceModeTest {
     private static void check(boolean cond, String msg) {
@@ -75,6 +82,10 @@ public final class PerformanceModeTest {
         check(PerformanceMode.effectiveSensorIntervalUs(2, 5_000, phone, true) == MotionAxes.IDLE_US, "gyro on");
         check(PerformanceMode.effectiveSensorIntervalUs(3, 50_000, phone, true) == MotionAxes.IDLE_US, "mag on");
         check(PerformanceMode.effectiveSensorIntervalUs(4, 10_000, phone, true) == MotionAxes.IDLE_US, "device motion on");
+        check(PerformanceMode.effectiveSensorIntervalUs(PanelOutbox.COMPASS_MOTION, 10_000, phone, false) == 10_000,
+                "compass motion off");
+        check(PerformanceMode.effectiveSensorIntervalUs(PanelOutbox.COMPASS_MOTION, 10_000, phone, true)
+                == MotionAxes.IDLE_US, "compass motion on");
         check(PerformanceMode.effectiveSensorIntervalUs(4, 500_000, phone, true) == 500_000, "slower rate kept");
         check(PerformanceMode.effectiveSensorIntervalUs(4, 0, phone, true) == 0, "off sensor stays off");
         check(PerformanceMode.effectiveSensorIntervalUs(PanelOutbox.ORIENTATION, 10_000, phone, true) == 10_000,
@@ -92,26 +103,87 @@ public final class PerformanceModeTest {
             check(!PerformanceMode.overridesRefresh(0, model, true), model + " refresh not overridden");
             check(PerformanceMode.effectiveSensorIntervalUs(4, 10_000, model, true) == 10_000,
                     model + " sensor untouched");
+            check(PerformanceMode.effectiveSensorIntervalUs(PanelOutbox.COMPASS_MOTION, 10_000, model, true) == 10_000,
+                    model + " compass untouched");
             check(PerformanceMode.effectiveMotionLinkPeriodUs(model, true) == 20_000,
                     model + " MotionLink untouched");
         }
 
-        // Interaction with Android "Remove animations" and CPU rendering.
-        check(!PerformanceMode.effectiveReduceMotion(false, phone, false), "motion both off");
-        check(PerformanceMode.effectiveReduceMotion(true, phone, false), "motion Android on");
-        check(PerformanceMode.effectiveReduceMotion(false, phone, true), "motion perf on");
-        check(PerformanceMode.effectiveReduceMotion(true, phone, true), "motion both on");
-
-        check(!PerformanceMode.effectiveReduceTransparency(false, phone, false), "transparency both off");
-        check(PerformanceMode.effectiveReduceTransparency(true, phone, false), "transparency CPU on");
-        check(PerformanceMode.effectiveReduceTransparency(false, phone, true), "transparency perf on");
-        check(PerformanceMode.effectiveReduceTransparency(true, phone, true), "transparency both on");
-
-        for (String model : others) {
-            check(!PerformanceMode.effectiveReduceMotion(false, model, true), model + " motion");
-            check(PerformanceMode.effectiveReduceMotion(true, model, true), model + " Android motion");
-            check(!PerformanceMode.effectiveReduceTransparency(false, model, true), model + " transparency");
-            check(PerformanceMode.effectiveReduceTransparency(true, model, true), model + " CPU transparency");
+        try {
+            testSessionLatchAndRestart(phone, others);
+        } catch (Exception e) {
+            throw new AssertionError("session test failed", e);
         }
+    }
+
+    private static void testSessionLatchAndRestart(String phone, String[] others) throws Exception {
+        File home = Files.createTempDirectory("perf-session").toFile();
+        try {
+            PerformanceMode.Session session = new PerformanceMode.Session();
+            // Boot with performance mode OFF, then toggle setting ON while guest stays alive.
+            check(!session.beginBoot(home, phone, false), "boot off");
+            check(!session.effective(home, phone, true), "reconnect keeps latched off");
+            check(!session.reattach(home, phone, true), "reattach in same process keeps off");
+
+            // Process restart while guest is still running: reattach first, then effective.
+            PerformanceMode.Session restartedA = new PerformanceMode.Session();
+            check(!restartedA.reattach(home, phone, true), "restarted reattach keeps persisted off");
+            check(!restartedA.effective(home, phone, true), "restarted effective keeps persisted off");
+
+            // Shutdown and new boot with performance mode ON; toggle OFF while running.
+            restartedA.clear();
+            check(!new File(home, PerformanceMode.Session.FILE).exists(), "clear removes state file");
+            check(restartedA.beginBoot(home, phone, true), "boot on");
+            check(restartedA.effective(home, phone, false), "reconnect keeps latched on");
+
+            // Process restart where sensor request arrives BEFORE Kernel.boot reattaches.
+            PerformanceMode.Session restartedB = new PerformanceMode.Session();
+            check(restartedB.effective(home, phone, false), "early sensor request keeps persisted on");
+            check(restartedB.reattach(home, phone, false), "late reattach keeps persisted on");
+
+            // Concurrent sensor and boot threads on a restarted process agree on the latched state.
+            PerformanceMode.Session concurrent = new PerformanceMode.Session();
+            ExecutorService pool = Executors.newFixedThreadPool(4);
+            try {
+                CountDownLatch gate = new CountDownLatch(1);
+                List<Future<Boolean>> futures = new ArrayList<>();
+                for (int i = 0; i < 8; i++) {
+                    final boolean doReattach = (i & 1) == 0;
+                    futures.add(pool.submit(() -> {
+                        gate.await();
+                        return doReattach
+                                ? concurrent.reattach(home, phone, false)
+                                : concurrent.effective(home, phone, false);
+                    }));
+                }
+                gate.countDown();
+                for (Future<Boolean> f : futures) {
+                    check(f.get(), "concurrent thread must observe latched on");
+                }
+            } finally {
+                pool.shutdownNow();
+            }
+
+            // Other devices stay off even if a phone file exists.
+            for (String model : others) {
+                PerformanceMode.Session other = new PerformanceMode.Session();
+                check(!other.beginBoot(home, model, true), model + " boot off");
+                check(!other.effective(home, model, true), model + " effective off");
+            }
+
+            // After clear, a fresh boot picks up the newly configured value.
+            restartedB.clear();
+            check(!restartedB.beginBoot(home, phone, false), "new boot picks up false");
+        } finally {
+            deleteTree(home);
+        }
+    }
+
+    private static void deleteTree(File f) throws IOException {
+        File[] children = f.listFiles();
+        if (children != null) {
+            for (File c : children) deleteTree(c);
+        }
+        Files.deleteIfExists(f.toPath());
     }
 }
