@@ -55,7 +55,6 @@
     <string name="phantom_step1">2단계 중 1단계: 개발자 옵션 표시</string>
     <string name="phantom_step2">2단계 중 2단계: 스위치 켜기</string>
     <string name="phantom_step_next">지금 진행</string>
-    <string name="phantom_step_after">1단계 완료 후</string>
     <string name="phantom_step_done">완료</string>
     <string name="phantom_other_way">해당 스위치가 없거나 컴퓨터에서 이미 완료하셨나요?</string>
     <string name="phantom_how_settings">아래 버튼을 탭하세요. 목록 훨씬 아래쪽에 있는 <b>하위 프로세스 제한 사용 중지</b>를 켠 뒤 여기로 돌아오세요.</string>

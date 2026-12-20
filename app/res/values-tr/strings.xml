@@ -72,7 +72,6 @@
     <string name="phantom_step1">Adım 1 / 2: Geliştirici seçeneklerini göster</string>
     <string name="phantom_step2">Adım 2 / 2: anahtarı aç</string>
     <string name="phantom_step_next">Şimdi yap</string>
-    <string name="phantom_step_after">1. adımdan sonra</string>
     <string name="phantom_step_done">Tamamlandı</string>
     <string name="phantom_other_way">Böyle bir anahtar yok mu veya bilgisayardan zaten yaptınız mı?</string>
     <string name="phantom_how_settings">Aşağıdaki düğmeye dokunun. Listenin epey aşağısında <b>Alt işlem kısıtlamalarını devre dışı bırak</b> seçeneğini açın, sonra buraya geri dönün.</string>

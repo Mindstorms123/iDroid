@@ -71,7 +71,7 @@
     <string name="phantom_step1">Step 1 of 2: show Developer options</string>
     <string name="phantom_step2">Step 2 of 2: turn on the switch</string>
     <string name="phantom_step_next">Do this now</string>
-    <string name="phantom_step_after">After step 1</string>
+    <string name="phantom_step_skip">Skip if already visible</string>
     <string name="phantom_step_done">Done</string>
     <string name="phantom_other_way">No such switch, or already done from a computer?</string>
     <string name="phantom_how_settings">Tap the button below. Far down the list, turn on <b>Disable child process restrictions</b>. Then come back here.</string>

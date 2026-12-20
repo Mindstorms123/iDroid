@@ -65,7 +65,6 @@
     <string name="phantom_step1">Шаг 1 из 2: показать настройки разработчика</string>
     <string name="phantom_step2">Шаг 2 из 2: включить переключатель</string>
     <string name="phantom_step_next">Сделать сейчас</string>
-    <string name="phantom_step_after">После шага 1</string>
     <string name="phantom_step_done">Готово</string>
     <string name="phantom_other_way">Нет такого переключателя или уже сделано с компьютера?</string>
     <string name="phantom_how_settings">Нажмите кнопку ниже. Далеко внизу списка включите <b>Отключить ограничения для дочерних процессов</b>, затем вернитесь сюда.</string>

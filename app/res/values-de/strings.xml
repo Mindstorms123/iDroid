@@ -72,7 +72,7 @@
     <string name="phantom_step1">Schritt 1 von 2: Entwickleroptionen einblenden</string>
     <string name="phantom_step2">Schritt 2 von 2: Schalter einschalten</string>
     <string name="phantom_step_next">Jetzt erledigen</string>
-    <string name="phantom_step_after">Nach Schritt 1</string>
+    <string name="phantom_step_skip">Überspringen, falls schon sichtbar</string>
     <string name="phantom_step_done">Erledigt</string>
     <string name="phantom_other_way">Kein solcher Schalter oder schon am Computer erledigt?</string>
     <string name="phantom_how_settings">Tippe auf den Knopf unten. Schalte weit unten in der Liste <b>Beschränkungen für Unterprozesse deaktivieren</b> ein. Komm danach hierher zurück.</string>

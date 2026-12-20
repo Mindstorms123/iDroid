@@ -72,7 +72,6 @@
     <string name="phantom_step1">الخطوة 1 من 2: إظهار خيارات المطورين</string>
     <string name="phantom_step2">الخطوة 2 من 2: تشغيل المفتاح</string>
     <string name="phantom_step_next">نفّذ هذا الآن</string>
-    <string name="phantom_step_after">بعد الخطوة 1</string>
     <string name="phantom_step_done">تم</string>
     <string name="phantom_other_way">لا يوجد هذا المفتاح، أو أنجزته من حاسوب بالفعل؟</string>
     <string name="phantom_how_settings">انقر الزر أدناه. في أسفل القائمة تقريبًا، شغّل <b>إيقاف القيود المفروضة على العمليات الثانوية</b>، ثم عُد إلى هنا.</string>

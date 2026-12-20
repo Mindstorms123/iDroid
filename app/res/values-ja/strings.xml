@@ -72,7 +72,6 @@
     <string name="phantom_step1">ステップ 1 / 2：開発者向けオプションを表示</string>
     <string name="phantom_step2">ステップ 2 / 2：スイッチをオンにする</string>
     <string name="phantom_step_next">今すぐ行う</string>
-    <string name="phantom_step_after">ステップ 1 の後</string>
     <string name="phantom_step_done">完了</string>
     <string name="phantom_other_way">そのスイッチがない、または PC から設定済みですか？</string>
     <string name="phantom_how_settings">下のボタンをタップしてください。一覧のかなり下にある <b>子プロセスの制限を無効化</b> をオンにしてから、ここに戻ってください。</string>

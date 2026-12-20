@@ -71,7 +71,6 @@
     <string name="phantom_step1">Paso 1 de 2: mostrar Opciones para desarrolladores</string>
     <string name="phantom_step2">Paso 2 de 2: activar el interruptor</string>
     <string name="phantom_step_next">Hazlo ahora</string>
-    <string name="phantom_step_after">Después del paso 1</string>
     <string name="phantom_step_done">Hecho</string>
     <string name="phantom_other_way">¿No aparece esa opción o ya lo hiciste desde una computadora?</string>
     <string name="phantom_how_settings">Toca el botón de abajo. Muy abajo en la lista, activa <b>Inhabilitar restricciones de procesos secundarios</b> y vuelve aquí.</string>

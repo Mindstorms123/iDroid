@@ -642,20 +642,20 @@ public final class SetupActivity extends Activity {
         PhantomGuide guide = PhantomGuide.of(p == Setup.Phantom.ON, Setup.developerOptions(this), Build.VERSION.SDK_INT);
         shownGuide = guide;
         if (guide.steps()) {
-            boolean shown = guide == PhantomGuide.TURN_SWITCH_ON;
+            boolean step1 = guide.showStep1();
             text(body, getString(R.string.phantom_steps), 15, WHITE);
-            item(R.string.phantom_step1, getString(shown ? R.string.phantom_step_done : R.string.phantom_step_next),
-                    shown ? GREEN : AMBER);
-            if (!shown) {
+            item(R.string.phantom_step1, getString(step1 ? R.string.phantom_step_skip : R.string.phantom_step_done),
+                    step1 ? BLUE : GREEN);
+            if (step1) {
                 text(body, getText(R.string.phantom_how_devoptions), 15, WHITE);
-                button(body, getString(R.string.phantom_open_about), v -> open(Settings.ACTION_DEVICE_INFO_SETTINGS));
+                button(body, getString(R.string.phantom_open_about), v -> open(Settings.ACTION_DEVICE_INFO_SETTINGS, "build_number"));
             }
-            item(R.string.phantom_step2, getString(shown ? R.string.phantom_step_next : R.string.phantom_step_after),
-                    shown ? AMBER : BLUE);
-            text(body, getText(R.string.phantom_how_settings), 15, shown ? WHITE : GREY);
-            if (shown)
+            item(R.string.phantom_step2, getString(R.string.phantom_step_next), AMBER);
+            if (guide.showStep2()) {
+                text(body, getText(R.string.phantom_how_settings), 15, WHITE);
                 button(body, getString(R.string.phantom_open_devoptions),
-                        v -> open(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
+                        v -> open(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS, "disable_phantom_process_monitor"));
+            }
             if (!phantomCommands)
                 button(body, getString(R.string.phantom_other_way), v -> {
                     phantomCommands = true;
@@ -923,8 +923,18 @@ public final class SetupActivity extends Activity {
     // ---- views ----
 
     private void open(String action) {
+        open(action, null);
+    }
+
+    /**
+     * @param key the entry that AOSP's Settings scrolls to and highlights, or null. Not a public
+     *            API: a Settings app that does not know the key opens the page at its top.
+     */
+    private void open(String action, String key) {
         try {
-            startActivity(new Intent(action));
+            Intent page = new Intent(action);
+            if (key != null) page.putExtra(":settings:fragment_args_key", key);
+            startActivity(page);
         } catch (RuntimeException e) {
             startActivity(new Intent(Settings.ACTION_SETTINGS));
         }

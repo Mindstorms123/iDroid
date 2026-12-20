@@ -69,7 +69,6 @@
     <string name="phantom_step1">第 1 步（共 2 步）：显示开发者选项</string>
     <string name="phantom_step2">第 2 步（共 2 步）：打开开关</string>
     <string name="phantom_step_next">现在进行</string>
-    <string name="phantom_step_after">完成第 1 步后</string>
     <string name="phantom_step_done">已完成</string>
     <string name="phantom_other_way">没有这个开关，或已经用电脑操作过了？</string>
     <string name="phantom_how_settings">点击下方按钮。在列表很靠下的位置打开<b>停止限制子进程</b>（Disable child process restrictions），然后回到这里。</string>
