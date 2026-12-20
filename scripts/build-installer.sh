@@ -25,6 +25,12 @@ xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -Os -fobjc-ar
   guest/maps/MapSnapshot.m -o "$O/idroid-map-snapshot.dylib"
 codesign -f -s - "$O/idroid-map-snapshot.dylib"
 
+# The AirDrop window's adapter, which hands what is shared to Android's Quick Share.
+xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -Os -Wall \
+  -dynamiclib -install_name /usr/libexec/idroid-airdrop.dylib -lobjc -framework Foundation -framework UIKit \
+  guest/airdrop/AirDrop.c -o "$O/idroid-airdrop.dylib"
+codesign -f -s - "$O/idroid-airdrop.dylib"
+
 app="$O/share/Payload/Install.app"
 ext="$app/PlugIns/Share.appex"
 mkdir -p "$ext"

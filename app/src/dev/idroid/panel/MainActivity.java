@@ -204,6 +204,11 @@ public final class MainActivity extends Activity {
     private final java.lang.ref.WeakReference<MainActivity> self = new java.lang.ref.WeakReference<>(this);
     private static java.lang.ref.WeakReference<MainActivity> visible;
 
+    /** The panel that is on screen or was last; null without one. */
+    static MainActivity shown() {
+        return visible == null ? null : visible.get();
+    }
+
     /** Closes this task when Settings shuts down all instances. */
     static void closeTask() {
         MainActivity a = visible == null ? null : visible.get();
@@ -1154,6 +1159,7 @@ public final class MainActivity extends Activity {
         // PanelLink's connect handshake never sends its default (ring=true) ahead
         // of the actual Android ringer mode (#1103).
         startLink.ringer(audio.getRingerMode() == android.media.AudioManager.RINGER_MODE_NORMAL);
+        if (Device.current(this) == Device.PHONE) GuestAirDrop.start(this);
         final AudioLink startSound = new AudioLink();
         sound = startSound;
         syncMacDisplay();

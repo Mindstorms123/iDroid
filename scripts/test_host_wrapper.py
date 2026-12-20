@@ -25,6 +25,7 @@ EXPECTED_HOST_ORDER = [
     "fdtest",
     "proclifecycle",
     "procsignaltest",
+    "airdropenvtest",
     "waittest",
     "rlimittest",
     "socktest",
