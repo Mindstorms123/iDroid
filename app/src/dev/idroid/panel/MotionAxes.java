@@ -192,33 +192,32 @@ final class MotionAxes {
     /**
      * Latest foreground sample snapshot for {@link MotionLink}: keeps each sensor's value,
      * metadata, and timestamp together, and optionally caps callbacks at 5 Hz ({@link #IDLE_US})
-     * in performance mode without altering unthrottled mode.
+     * in performance mode without RateGate's FastPath early-accept exception.
      */
     static final class LinkBuffer {
+        private static final long MIN_INTERVAL_NS = IDLE_US * 1000L;
         final long[] times;
         final float[] values;
         final float[] quaternion = new float[4];
         float headingError;
         int accuracy;
         private boolean throttled;
-        private final RateGate[] gates;
+        private final long[] dueNs;
 
         LinkBuffer(int sensorCount) {
             times = new long[sensorCount];
             values = new float[(sensorCount - 1) * 3];
-            gates = new RateGate[sensorCount];
+            dueNs = new long[sensorCount];
         }
 
         void start(boolean throttle) {
             throttled = throttle;
-            for (int i = 0; i < gates.length; i++) {
-                gates[i] = throttle ? new RateGate() : null;
-            }
+            java.util.Arrays.fill(dueNs, 0);
         }
 
         void stop() {
             throttled = false;
-            java.util.Arrays.fill(gates, null);
+            java.util.Arrays.fill(dueNs, 0);
             java.util.Arrays.fill(times, 0);
             java.util.Arrays.fill(values, 0);
             java.util.Arrays.fill(quaternion, 0);
@@ -226,9 +225,21 @@ final class MotionAxes {
             headingError = 0;
         }
 
+        private boolean allowThrottle(int slot, long ns) {
+            if (!throttled) return true;
+            long due = dueNs[slot];
+            if (times[slot] != 0 && ns < due) return false;
+            // Keep a fixed 200 ms grid so slightly fast sensors (~180 ms) stay near 5 Hz;
+            // allow at most one skipped-slot credit before re-anchoring after a gap.
+            long base = times[slot] == 0 || ns - due > MIN_INTERVAL_NS ? ns : due;
+            dueNs[slot] = base <= Long.MAX_VALUE - MIN_INTERVAL_NS
+                    ? base + MIN_INTERVAL_NS : Long.MAX_VALUE;
+            return true;
+        }
+
         boolean acceptVector(int slot, long ns, float[] v, int acc) {
-            if (slot < 0 || slot >= gates.length - 1 || ns <= times[slot]) return false;
-            if (throttled && !gates[slot].accept(ns, IDLE_US)) return false;
+            if (slot < 0 || slot >= dueNs.length - 1 || ns <= times[slot]) return false;
+            if (!allowThrottle(slot, ns)) return false;
             System.arraycopy(v, 0, values, 3 * slot, 3);
             if (slot == 2) accuracy = acc;
             times[slot] = ns;
@@ -236,9 +247,9 @@ final class MotionAxes {
         }
 
         boolean acceptRotation(long ns, float[] q, float err) {
-            int slot = gates.length - 1;
+            int slot = dueNs.length - 1;
             if (ns <= times[slot]) return false;
-            if (throttled && !gates[slot].accept(ns, IDLE_US)) return false;
+            if (!allowThrottle(slot, ns)) return false;
             System.arraycopy(q, 0, quaternion, 0, 4);
             headingError = err;
             times[slot] = ns;

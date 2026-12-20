@@ -734,6 +734,132 @@ public final class MotionAxesTest {
         resetBuf.start(true);
         check(resetBuf.acceptVector(0, 140_000_000L, new float[]{9, 9, 9}, 0),
                 "stop resets LinkBuffer rate gates");
+
+        // Throttled LinkBuffer holds mean rate to <= 5 Hz without halving sensors slightly
+        // faster than 5 Hz (e.g. Android delivering ~180 ms when 200 ms is requested).
+        long periodNs = 200_000_000L;
+        for (int stepMs : new int[]{20, 130, 150, 170, 180, 190, 199, 200, 201}) {
+            MotionAxes.LinkBuffer bufStep = new MotionAxes.LinkBuffer(6);
+            bufStep.start(true);
+            int samples = 20_000 / stepMs + 1;
+            long[] vecAcc = new long[samples];
+            long[] rotAcc = new long[samples];
+            int vecN = 0, rotN = 0;
+            for (int i = 0; i < samples; i++) {
+                long ns = 100_000_000L + i * stepMs * 1_000_000L;
+                if (bufStep.acceptVector(0, ns, new float[]{i, 0, 0}, 0)) vecAcc[vecN++] = ns;
+                if (bufStep.acceptRotation(ns, new float[]{0, 0, 0, 1}, i)) rotAcc[rotN++] = ns;
+            }
+            double spanS = (samples - 1) * stepMs / 1000.0;
+            double vecHz = (vecN - 1) / spanS;
+            double rotHz = (rotN - 1) / spanS;
+            boolean windowOk = true;
+            for (int i = 0; i < vecN; i++) {
+                for (int j = i; j < vecN; j++) {
+                    if (j - i + 1 > (vecAcc[j] - vecAcc[i]) / periodNs + 2) windowOk = false;
+                }
+            }
+            for (int i = 0; i < rotN; i++) {
+                for (int j = i; j < rotN; j++) {
+                    if (j - i + 1 > (rotAcc[j] - rotAcc[i]) / periodNs + 2) windowOk = false;
+                }
+            }
+            boolean expectedAll = stepMs == 201 ? (vecN == samples && rotN == samples) : true;
+            check(vecHz <= 5.0 && rotHz <= 5.0 && vecHz >= 4.8 && rotHz >= 4.8
+                            && windowOk && expectedAll,
+                    "throttled LinkBuffer " + stepMs + " ms stream stays in [4.8, 5.0] Hz and window bound "
+                            + "(vec=" + vecN + "/" + samples + " " + String.format("%.3f", vecHz)
+                            + "Hz rot=" + rotN + "/" + samples + " " + String.format("%.3f", rotHz)
+                            + "Hz win=" + windowOk + ")");
+        }
+
+        // Alternating 199 ms / 201 ms timestamps on a true 5 Hz stream must not halve the rate.
+        MotionAxes.LinkBuffer altBuf = new MotionAxes.LinkBuffer(6);
+        altBuf.start(true);
+        int altSamples = 101; // 50 full 199+201 ms cycles (20.0 s)
+        long[] altVecAcc = new long[altSamples];
+        long[] altRotAcc = new long[altSamples];
+        int altVec = 0, altRot = 0;
+        long altStart = 100_000_000L, altNs = altStart, altLast = altStart;
+        for (int i = 0; i < altSamples; i++) {
+            if (altBuf.acceptVector(0, altNs, new float[]{i, 0, 0}, 0)) altVecAcc[altVec++] = altNs;
+            if (altBuf.acceptRotation(altNs, new float[]{0, 0, 0, 1}, i)) altRotAcc[altRot++] = altNs;
+            altLast = altNs;
+            altNs += (i & 1) == 0 ? 199_000_000L : 201_000_000L;
+        }
+        double altSpanS = (altLast - altStart) / 1e9;
+        double altVecHz = (altVec - 1) / altSpanS, altRotHz = (altRot - 1) / altSpanS;
+        boolean altWinOk = true;
+        for (int i = 0; i < altVec; i++) {
+            for (int j = i; j < altVec; j++) {
+                if (j - i + 1 > (altVecAcc[j] - altVecAcc[i]) / periodNs + 2) altWinOk = false;
+            }
+        }
+        for (int i = 0; i < altRot; i++) {
+            for (int j = i; j < altRot; j++) {
+                if (j - i + 1 > (altRotAcc[j] - altRotAcc[i]) / periodNs + 2) altWinOk = false;
+            }
+        }
+        check(altVecHz <= 5.0 && altRotHz <= 5.0 && altVecHz >= 4.8 && altRotHz >= 4.8 && altWinOk,
+                "alternating 199/201 ms 5 Hz stream is not halved (vec=" + altVec + "/" + altSamples
+                        + " rot=" + altRot + "/" + altSamples + " win=" + altWinOk + ")");
+
+        // Window bound edge case: one skipped slot grants at most one interval of credit,
+        // so any window of length T accepts at most floor(T/200 ms) + 2 samples.
+        MotionAxes.LinkBuffer winBuf = new MotionAxes.LinkBuffer(6);
+        winBuf.start(true);
+        check(winBuf.acceptVector(0, 100_000_000L, new float[]{1, 0, 0}, 0)
+                        && winBuf.acceptVector(0, 499_000_000L, new float[]{2, 0, 0}, 0)
+                        && winBuf.acceptVector(0, 500_000_000L, new float[]{3, 0, 0}, 0)
+                        && !winBuf.acceptVector(0, 520_000_000L, new float[]{4, 0, 0}, 0)
+                        && !winBuf.acceptVector(0, 699_000_000L, new float[]{5, 0, 0}, 0)
+                        && winBuf.acceptVector(0, 700_000_000L, new float[]{6, 0, 0}, 0),
+                "window bound allows at most one skipped-slot credit on vector slot");
+
+        // Long pause (5 s) and pause just over 400 ms must not produce a burst afterwards.
+        MotionAxes.LinkBuffer pauseBuf = new MotionAxes.LinkBuffer(6);
+        pauseBuf.start(true);
+        boolean pauseOk = pauseBuf.acceptVector(0, 100_000_000L, new float[]{1, 0, 0}, 0)
+                && pauseBuf.acceptVector(0, 5_100_000_000L, new float[]{2, 0, 0}, 0)
+                && pauseBuf.acceptRotation(100_000_000L, new float[]{0, 0, 0, 1}, 1f)
+                && pauseBuf.acceptRotation(5_100_000_000L, new float[]{0, 0, 0, 1}, 2f);
+        for (int ms = 5_120; ms < 5_300; ms += 20) {
+            pauseOk &= !pauseBuf.acceptVector(0, ms * 1_000_000L, new float[]{3, 0, 0}, 0);
+            pauseOk &= !pauseBuf.acceptRotation(ms * 1_000_000L, new float[]{0, 0, 0, 1}, 3f);
+        }
+        pauseOk &= pauseBuf.acceptVector(0, 5_300_000_000L, new float[]{4, 0, 0}, 0)
+                && pauseBuf.acceptRotation(5_300_000_000L, new float[]{0, 0, 0, 1}, 4f);
+        pauseBuf.stop();
+        pauseBuf.start(true);
+        pauseOk &= pauseBuf.acceptVector(0, 100_000_000L, new float[]{1, 0, 0}, 0)
+                && pauseBuf.acceptVector(0, 501_000_000L, new float[]{2, 0, 0}, 0);
+        for (int ms = 521; ms < 701; ms += 20) {
+            pauseOk &= !pauseBuf.acceptVector(0, ms * 1_000_000L, new float[]{3, 0, 0}, 0);
+        }
+        pauseOk &= pauseBuf.acceptVector(0, 701_000_000L, new float[]{4, 0, 0}, 0);
+        check(pauseOk, "long pause and >400 ms gap re-anchor without a burst");
+
+        // Backward timestamp is rejected without overwriting snapshot or blocking later samples.
+        MotionAxes.LinkBuffer backBuf = new MotionAxes.LinkBuffer(6);
+        backBuf.start(true);
+        boolean backVec = backBuf.acceptVector(0, 1_000_000_000L, new float[]{1, 2, 3}, 0)
+                && !backBuf.acceptVector(0, 500_000_000L, new float[]{9, 9, 9}, 0)
+                && backBuf.times[0] == 1_000_000_000L && near(backBuf.values[0], 1f)
+                && backBuf.acceptVector(0, 1_200_000_000L, new float[]{4, 5, 6}, 0)
+                && backBuf.times[0] == 1_200_000_000L && near(backBuf.values[0], 4f);
+        boolean backRot = backBuf.acceptRotation(1_000_000_000L, new float[]{0, 0, 0, 1}, 5f)
+                && !backBuf.acceptRotation(500_000_000L, new float[]{1, 0, 0, 0}, 99f)
+                && backBuf.times[5] == 1_000_000_000L && near(backBuf.headingError, 5f)
+                && backBuf.acceptRotation(1_200_000_000L, new float[]{0, 1, 0, 0}, 7f)
+                && backBuf.times[5] == 1_200_000_000L && near(backBuf.headingError, 7f);
+        check(backVec && backRot, "backward timestamps do not block vector or rotation slots");
+
+        // stop() resets rotation deadline too.
+        backBuf.stop();
+        backBuf.start(true);
+        check(backBuf.acceptRotation(100_000_000L, new float[]{0, 0, 0, 1}, 3f)
+                        && !backBuf.acceptRotation(120_000_000L, new float[]{0, 0, 0, 1}, 4f),
+                "stop resets LinkBuffer rotation deadline");
     }
 
     public static void main(String[] args) {
