@@ -293,6 +293,8 @@ public final class AirDropProviderTest {
                         && !new File(airDir, "send-ok.failed").exists()
                         && panel.started.size() == 1
                         && "com.google.android.gms".equals(panel.started.get(0).getPackage())
+                        && "com.google.android.gms.nearby.sharing.main.MainActivity"
+                                .equals(panel.started.get(0).getClassName())
                         && !panel.started.get(0).isChooser()
                         && new File(store, "send-ok/a.jpg").isFile());
         check("stale answer cleanup removes old send-* file but keeps .strings",
@@ -349,21 +351,37 @@ public final class AirDropProviderTest {
                         && destroyed.started.isEmpty()
                         && !new File(store, "send-dest").exists());
 
-        // 5) Arbitrary RuntimeException on Quick Share -> chooser fallback fails -> .failed, no crash.
+        // 5) Arbitrary RuntimeException on Quick Share activity -> .failed, no crash.
         MainActivity boom = new MainActivity();
-        boom.quickShareError = new IllegalStateException("boom");
+        boom.quickShareActivityError = new IllegalStateException("boom");
+        boom.quickShareError = new IllegalStateException("pkg boom");
         boom.chooserError = new IllegalStateException("chooser boom");
         MainActivity.current = boom;
         File s5 = makeShare(airDir, "send-boom");
         Files.write(new File(s5, "a.jpg").toPath(), new byte[] {1});
         o1.onEvent(FileObserver.MOVED_TO, "send-boom");
-        check("RuntimeException on both writes .failed and deletes cache",
+        check("RuntimeException writes .failed and deletes cache",
                 new File(airDir, "send-boom.failed").isFile()
                         && boom.started.isEmpty()
                         && !new File(store, "send-boom").exists());
 
+        // 5b) Renamed Quick Share activity -> falls back to setPackage(QUICK_SHARE) -> .opened.
+        MainActivity renamed = new MainActivity();
+        renamed.quickShareActivityError = new ActivityNotFoundException();
+        MainActivity.current = renamed;
+        File s5b = makeShare(airDir, "send-renamed");
+        Files.write(new File(s5b, "a.jpg").toPath(), new byte[] {1});
+        o1.onEvent(FileObserver.MOVED_TO, "send-renamed");
+        check("missing Quick Share activity falls back to package and writes .opened",
+                new File(airDir, "send-renamed.opened").isFile()
+                        && renamed.started.size() == 1
+                        && "com.google.android.gms".equals(renamed.started.get(0).getPackage())
+                        && renamed.started.get(0).getClassName() == null
+                        && !renamed.started.get(0).isChooser());
+
         // 6) Without Quick Share (ActivityNotFoundException) -> Android chooser opens -> .opened.
         MainActivity noQs = new MainActivity();
+        noQs.quickShareActivityError = new ActivityNotFoundException();
         noQs.quickShareError = new ActivityNotFoundException();
         MainActivity.current = noQs;
         File s6 = makeShare(airDir, "send-chooser");
@@ -376,6 +394,7 @@ public final class AirDropProviderTest {
 
         // 7) Chooser fails too -> .failed, cache cleaned.
         MainActivity noQsFail = new MainActivity();
+        noQsFail.quickShareActivityError = new SecurityException("denied");
         noQsFail.quickShareError = new SecurityException("denied");
         noQsFail.chooserError = new ActivityNotFoundException();
         MainActivity.current = noQsFail;

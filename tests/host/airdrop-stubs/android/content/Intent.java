@@ -14,6 +14,7 @@ public class Intent {
 
     private final String action;
     private String pkg;
+    private String className;
     private String type;
     private ClipData clip;
     private int flags;
@@ -27,6 +28,7 @@ public class Intent {
     public Intent(Intent other) {
         this.action = other.action;
         this.pkg = other.pkg;
+        this.className = other.className;
         this.type = other.type;
         this.clip = other.clip;
         this.flags = other.flags;
@@ -37,6 +39,11 @@ public class Intent {
     }
 
     public Intent setPackage(String pkg) { this.pkg = pkg; return this; }
+    public Intent setClassName(String pkg, String className) {
+        this.pkg = pkg;
+        this.className = className;
+        return this;
+    }
     public Intent setType(String type) { this.type = type; return this; }
     public Intent setClipData(ClipData clip) { this.clip = clip; return this; }
     public Intent addFlags(int flags) { this.flags |= flags; return this; }
@@ -55,6 +62,7 @@ public class Intent {
 
     public String getAction() { return action; }
     public String getPackage() { return pkg; }
+    public String getClassName() { return className; }
     public String getType() { return type; }
     public ClipData getClipData() { return clip; }
     public int getFlags() { return flags; }

@@ -37,6 +37,7 @@ import java.util.ArrayList;
 final class GuestAirDrop {
     private static final String TAG = "iDroid";
     private static final String QUICK_SHARE = "com.google.android.gms";
+    private static final String QUICK_SHARE_ACTIVITY = "com.google.android.gms.nearby.sharing.main.MainActivity";
     private static final String STRINGS_FILE = ".strings";
     private static final long KEEP_MS = 60 * 60_000L;  // a transfer still reads its files after the sheet is gone
     private static final long ANSWER_MS = 60_000L;  // iOS waits for half of it
@@ -244,9 +245,15 @@ final class GuestAirDrop {
         if (!panel.onScreen() || panel.isFinishing() || panel.isDestroyed()) return false;
         try {
             try {
-                panel.startActivity(new Intent(intent).setPackage(QUICK_SHARE));
-            } catch (ActivityNotFoundException | SecurityException e) {  // a phone without Quick Share
-                panel.startActivity(Intent.createChooser(intent, null));
+                // GMS now exposes multiple ACTION_SEND handlers (Quick Share, Wallet, Tap to Share),
+                // so target Quick Share directly before falling back to the package or chooser.
+                panel.startActivity(new Intent(intent).setClassName(QUICK_SHARE, QUICK_SHARE_ACTIVITY));
+            } catch (ActivityNotFoundException | SecurityException e) {  // renamed activity
+                try {
+                    panel.startActivity(new Intent(intent).setPackage(QUICK_SHARE));
+                } catch (ActivityNotFoundException | SecurityException e2) {  // a phone without Quick Share
+                    panel.startActivity(Intent.createChooser(intent, null));
+                }
             }
             return true;
         } catch (RuntimeException e) {  // nothing there for it, or too many files for one intent
