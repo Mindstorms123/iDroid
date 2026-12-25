@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.FileObserver;
 import android.os.Handler;
@@ -14,7 +15,9 @@ import android.os.Looper;
 import android.util.Log;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -22,16 +25,19 @@ import java.util.ArrayList;
 
 /**
  * AirDrop in iOS's share sheet, sent by Android's Quick Share, which reaches AirDrop devices on
- * phones that support it. iOS's side (guest/airdrop/AirDrop.c) puts each share into a directory
+ * phones that support it. iOS's side (guest/airdrop/AirDrop.m) puts each share into a directory
  * "send-…" that it renames into place: the files, and links and text in ".text". This takes the
  * directory away and answers with an empty file beside it: "send-….opened" once Android has
  * opened Quick Share, "send-….failed" if nothing opens. A share goes as a whole or not at all.
+ * Localized status texts from app/res/values*&#47;airdrop.xml are written to ".strings" in the
+ * same directory so the guest window uses Android's string resources in the guest language.
  *
  * Its thread and the watch on that directory stay for as long as the app's process does.
  */
 final class GuestAirDrop {
     private static final String TAG = "iDroid";
     private static final String QUICK_SHARE = "com.google.android.gms";
+    private static final String STRINGS_FILE = ".strings";
     private static final long KEEP_MS = 60 * 60_000L;  // a transfer still reads its files after the sheet is gone
     private static final long ANSWER_MS = 60_000L;  // iOS waits for half of it
     /** Longer text goes as a file: an intent holds well under a megabyte, two bytes a character. */
@@ -61,7 +67,53 @@ final class GuestAirDrop {
                     "root/private/var/mobile/Library/Caches/dev.idroid.airdrop"));
             instance.handler.post(() -> FirmwareInstall.deleteTree(instance.dir));  // what an earlier run left
         }
-        instance.handler.post(instance::watch);
+        instance.handler.post(() -> {
+            instance.watch();
+            writeStrings(instance.context, instance.dir);
+        });
+    }
+
+    /** Writes translated AirDrop UI strings (guest language) for guest/airdrop/AirDrop.m. */
+    private static void writeStrings(Context c, File dir) {
+        try {
+            Context guest = guestContext(c);
+            writeStrings(dir,
+                    guest.getString(R.string.airdrop_looking),
+                    guest.getString(R.string.airdrop_not_opened),
+                    guest.getString(R.string.airdrop_cannot_send),
+                    guest.getString(R.string.airdrop_partial));
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "cannot write AirDrop strings: " + e);
+        }
+    }
+
+    private static Context guestContext(Context c) {
+        Configuration config = new Configuration(c.getResources().getConfiguration());
+        config.setLocales(AppLanguage.guestLocales(c));
+        return c.createConfigurationContext(config);
+    }
+
+    static void writeStrings(File dir, String looking, String notOpened, String cannotSend, String partial)
+            throws IOException {
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("no directory: " + dir);
+        String body = "looking=" + oneLine(looking) + "\n"
+                + "not_opened=" + oneLine(notOpened) + "\n"
+                + "cannot_send=" + oneLine(cannotSend) + "\n"
+                + "partial=" + oneLine(partial) + "\n";
+        File target = new File(dir, STRINGS_FILE);
+        File tmp = new File(dir, STRINGS_FILE + ".new");
+        try (OutputStream out = new FileOutputStream(tmp)) {
+            out.write(body.getBytes(StandardCharsets.UTF_8));
+        }
+        if (!tmp.renameTo(target)) {
+            tmp.delete();
+            throw new IOException("cannot replace " + target);
+        }
+    }
+
+    private static String oneLine(String s) {
+        if (s == null) return "";
+        return s.replace('\r', ' ').replace('\n', ' ');
     }
 
     @SuppressWarnings("deprecation")  // FileObserver(File, int) is Android 10's
@@ -111,7 +163,8 @@ final class GuestAirDrop {
         if (!from.isDirectory()) return;  // an answer, or a share that is taken already
         File[] answers = dir.listFiles();  // that iOS no longer waits for
         if (answers != null) for (File f : answers)
-            if (f.isFile() && System.currentTimeMillis() - f.lastModified() > ANSWER_MS) f.delete();
+            if (f.isFile() && f.getName().startsWith("send-")
+                    && System.currentTimeMillis() - f.lastModified() > ANSWER_MS) f.delete();
         File store = AirDropProvider.dir(context), share = new File(store, name);
         File[] old = store.listFiles();
         if (old != null) for (File f : old)

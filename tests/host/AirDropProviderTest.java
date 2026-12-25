@@ -108,7 +108,7 @@ public final class AirDropProviderTest {
                 wsStr.equals(wsIntent.getStringExtra(Intent.EXTRA_TEXT))
                         && wsIntent.getStream() == null);
 
-        // Multiple texts joined with a single '\n' (AirDrop.c addText format): 65536 stays EXTRA_TEXT, 65537 -> file.
+        // Multiple texts joined with a single '\n' (AirDrop.m addText format): 65536 stays EXTRA_TEXT, 65537 -> file.
         File joinFit = makeShare(store, "join-fit");
         String joinFitStr = repeat("a", GuestAirDrop.MAX_TEXT - 2) + "\nb";
         byte[] joinFitBytes = joinFitStr.getBytes(StandardCharsets.UTF_8);
@@ -267,6 +267,21 @@ public final class AirDropProviderTest {
         check("repeated start without change keeps single observer",
                 FileObserver.CREATED.size() == 1 && o1.watching && o1.stops == 0);
 
+        // .strings is written from Android string resources and survives stale-answer cleanup.
+        File stringsFile = new File(airDir, ".strings");
+        String stringsContent = stringsFile.isFile()
+                ? new String(Files.readAllBytes(stringsFile.toPath()), StandardCharsets.UTF_8) : "";
+        check("start writes .strings with all four keys",
+                stringsContent.contains("looking=Looking for devices nearby…\n")
+                        && stringsContent.contains("not_opened=Quick Share could not be opened.\n")
+                        && stringsContent.contains("cannot_send=This content cannot be sent.\n")
+                        && stringsContent.contains("partial=Part of this cannot be sent. Nothing was sent.\n"));
+        File staleAnswer = new File(airDir, "send-stale.opened");
+        Files.write(staleAnswer.toPath(), new byte[0]);
+        long oldTime = System.currentTimeMillis() - 120_000L;
+        staleAnswer.setLastModified(oldTime);
+        stringsFile.setLastModified(oldTime);
+
         // 1) Success -> Quick Share intent opened -> .opened, cache kept.
         MainActivity panel = new MainActivity();
         MainActivity.current = panel;
@@ -280,6 +295,14 @@ public final class AirDropProviderTest {
                         && "com.google.android.gms".equals(panel.started.get(0).getPackage())
                         && !panel.started.get(0).isChooser()
                         && new File(store, "send-ok/a.jpg").isFile());
+        check("stale answer cleanup removes old send-* file but keeps .strings",
+                !staleAnswer.exists() && stringsFile.isFile());
+
+        // writeStrings flattens CR/LF so translations stay one line per key.
+        GuestAirDrop.writeStrings(airDir, "a\nb\rc", "x=y", "z", "p");
+        String flat = new String(Files.readAllBytes(stringsFile.toPath()), StandardCharsets.UTF_8);
+        check("writeStrings keeps one line per key and preserves '=' in value",
+                "looking=a b c\nnot_opened=x=y\ncannot_send=z\npartial=p\n".equals(flat));
 
         // 2) No window -> .failed, cache cleaned.
         MainActivity.current = null;
